@@ -19,7 +19,6 @@ import logging
 import os
 import re
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -29,12 +28,16 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from desktop import setup_runtime
+
 LOG_FILE = Path(tempfile.gettempdir()) / "mini_super_launcher.log"
 TITULO_POR_DEFECTO = "Mini Super Doña Delfi Y Don Martin"
+COMPOSE = ROOT / "compose.yaml"
+INSTALADO = getattr(sys, "frozen", False) and COMPOSE.is_file()
 
 
 LOGGER = logging.getLogger("mini_super_launcher")
@@ -64,11 +67,10 @@ def _cargar_env_externo() -> None:
 
 
 # El .env externo se carga antes de cualquier import de backend.legacy.
-_cargar_env_externo()
-
-# Leído DESPUÉS de cargar el .env externo para respetar DB_DOCKER_CONTAINER
-# definido en %APPDATA%\MiniSuper\.env (por defecto, sqlserver_local).
-DB_CONTAINER = os.getenv("DB_DOCKER_CONTAINER", "sqlserver_local")
+if INSTALADO:
+    setup_runtime.cargar_configuracion()
+else:
+    _cargar_env_externo()
 
 
 def configurar_logging() -> None:
@@ -128,22 +130,24 @@ def _puerto_libre() -> int:
 
 
 def asegurar_base_de_datos() -> None:
-    """Enciende el contenedor de SQL Server si está detenido (si Docker está disponible)."""
+    """Inicia Docker Desktop y el contenedor de SQL Server cuando sea necesario."""
     if os.getenv("TIENDA_SKIP_DOCKER") == "1":
         return
+    if not INSTALADO:
+        load_dotenv(ROOT / ".env", override=False)
+    contenedor = os.getenv("DB_DOCKER_CONTAINER", "sqlserver_local")
     try:
-        estado = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Running}}", DB_CONTAINER],
-            capture_output=True,
-            text=True,
-            timeout=30,  # Intencionado: alineado con el bootstrap de 120 s.
-        )
+        setup_runtime.iniciar_docker()
+        estado = setup_runtime.docker(["inspect", "-f", "{{.State.Running}}", contenedor], 30)
         if estado.returncode == 0 and estado.stdout.strip() == "true":
-            log(f"[BD] {DB_CONTAINER} ya está en ejecución.")
+            log(f"[BD] {contenedor} ya está en ejecución.")
             return
-        log(f"[BD] Iniciando contenedor {DB_CONTAINER}…")
-        subprocess.run(["docker", "start", DB_CONTAINER], capture_output=True, timeout=60)
+        log(f"[BD] Iniciando contenedor {contenedor}…")
+        if setup_runtime.docker(["start", contenedor], 60).returncode:
+            raise RuntimeError("El contenedor de SQL Server no pudo iniciarse.")
     except Exception as exc:
+        if INSTALADO:
+            raise
         log(f"[BD] No se pudo usar Docker ({exc}). Se continúa con la BD configurada.")
 
 
@@ -249,6 +253,15 @@ def main() -> None:
     if args.backup_auto or args.respaldo_automatico:
         raise SystemExit(ejecutar_backup_auto())
 
+    if INSTALADO:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MiniSuper.Desktop")
+        mutex = setup_runtime.instancia_unica()
+        if mutex is None:
+            return
+        if not setup_runtime.READY.exists() and not setup_runtime.configurar_con_ventana(COMPOSE):
+            return
+
     log("Mini Super · iniciando aplicación de escritorio…")
     asegurar_base_de_datos()
 
@@ -263,6 +276,7 @@ def main() -> None:
             host="127.0.0.1",
             port=puerto,
             log_level="info",
+            log_config=None,
             access_log=False,
         )
     )
@@ -318,4 +332,14 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        if not INSTALADO:
+            raise
+        LOGGER.exception("Error al iniciar Mini Super")
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None, f"{exc}\n\nRegistro: {LOG_FILE}", "Mini Super", 0x10,
+        )
+        raise SystemExit(1) from None

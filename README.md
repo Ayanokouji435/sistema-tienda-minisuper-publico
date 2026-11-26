@@ -6,6 +6,18 @@ Vite 6**; escritorio nativo con **pywebview/WebView2**, sin navegador.
 
 La aplicación abre siempre en **pantalla completa**.
 
+## Instalar en Windows
+
+1. Descarga [MiniSuper-Instalador.exe](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe) desde GitHub.
+2. Ejecuta el instalador, elige la carpeta y sigue el progreso. Si falta una dependencia, el asistente la instala y te avisa si Windows pide un reinicio.
+3. Abre **Mini Super** desde el Escritorio. En el primer arranque se descarga SQL Server Express, se crea el esquema y se te pide crear la cuenta del dueño.
+4. Para anclarlo, busca **Mini Super** en Inicio y elige **Anclar a la barra de tareas**.
+
+El programa queda en `<carpeta elegida>\MiniSuper.exe`. Por defecto se instala en
+`%LOCALAPPDATA%\Programs\Mini Super`. Cada vez que lo abras, arrancará Docker
+Desktop y SQL Server si estaban detenidos. Windows o Docker pueden pedir
+autorización durante el primer uso.
+
 ## Distribución sin datos
 
 La base que se entrega es **solo esquema**. No incluye productos, ventas,
@@ -15,7 +27,7 @@ programa da de alta su propio catálogo.
 Para que una instalación nueva pueda iniciar sesión hay que crear el primer
 **DUENO** con `scripts/crear_dueno.py`. No hay usuario ni contraseña por defecto.
 
-## Inicio rápido
+## Ejecutar desde el código fuente
 
 Requisitos: Windows 10/11, Docker Desktop, Python 3.11+, Node.js 20+,
 Microsoft ODBC Driver 18 y WebView2.

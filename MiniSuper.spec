@@ -1,7 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('poe_final_2.2.py', '.'), ('THIRD_PARTY_NOTICES.md','.'), ('icono.svg', '.'), ('frontend\\dist', 'frontend\\dist')]
+datas = [
+    ('poe_final_2.2.py', '.'),
+    ('THIRD_PARTY_NOTICES.md', '.'),
+    ('icono.svg', '.'),
+    ('frontend/dist', 'frontend/dist'),
+    ('compose.yaml', '.'),
+    ('sql/233.sql', 'sql'),
+    ('sql/migrations/*.sql', 'sql/migrations'),
+]
 binaries = []
 hiddenimports = ['backend.app', 'webview.platforms.winforms', 'pyodbc', 'bcrypt', 'dotenv', 'openpyxl', 'jwt', 'PyQt5.QtCore', 'PyQt5.QtGui', 'PyQt5.QtWidgets', 'PyQt5.QtPrintSupport', 'PyQt5.QtSvg']
 tmp_ret = collect_all('webview')
@@ -35,6 +43,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name='MiniSuper',
+    icon='2.png',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -1,37 +1,20 @@
-MINI SUPER - APLICACION DE ESCRITORIO
-=====================================
+MINI SUPER · APLICACIÓN DE ESCRITORIO
 
-ARRANQUE
---------
-Doble clic en:  dist\MiniSuper\MiniSuper.exe
+Instala Mini Super con MiniSuper-Instalador.exe. El asistente muestra los
+componentes necesarios, permite elegir una carpeta y crea accesos en Escritorio
+e Inicio. MiniSuper.exe queda dentro de esa carpeta y usa los archivos que lo
+acompañan.
 
-La aplicación:
-  1. Enciende el contenedor sqlserver_local si está detenido (requiere Docker Desktop).
-  2. Levanta la API y la interfaz en un puerto local.
-  3. Abre la ventana nativa con el panel de gestión.
+Abre Mini Super desde el Escritorio. En el primer uso, se inicia Docker Desktop,
+se configura SQL Server Express con un esquema vacío y se solicita crear al dueño.
+En los siguientes arranques, el programa inicia Docker y SQL Server si hace falta.
 
-Si Docker no está disponible, la app intenta conectarse igualmente a la BD
-configurada en .env (127.0.0.1,1433).
+Para fijar el acceso a la barra de tareas, busca Mini Super en Inicio, haz clic
+derecho y elige «Anclar a la barra de tareas».
 
-RECOMPILAR
-----------
-Ejecutar:  desktop\build.bat
-Genera la carpeta completa en:  dist\MiniSuper\
+Para compilar, consulta INSTALACION.md y ejecuta la tarea de VS Code
+«Mini Super: Generar instalador de Windows» o desktop\build.bat.
+La salida se guarda en dist\instalador\MiniSuper-Instalador.exe.
 
-Se puede copiar toda la carpeta dist\MiniSuper a otro equipo con Windows 10/11
-y ejecutar MiniSuper.exe (WebView2 ya viene con Microsoft Edge).
-
-CONFIGURACION
--------------
-Las credenciales de SQL Server se leen del entorno o de %APPDATA%\MiniSuper\.env
-(ver .env.example). El .env ya NO se incluye en el paquete; configura esos valores
-en el equipo de destino antes de ejecutar la aplicación.
-
-El empaquetado incluye THIRD_PARTY_NOTICES.md con los avisos de licencias de
-terceros; consérvalo junto al ejecutable.
-
-DIAGNOSTICO
------------
-Si la ventana no aparece, revisar:
-  %TEMP%\mini_super_launcher.log
-  sistema_tienda.log (dentro de la carpeta de la aplicación)
+El registro de arranque está en %TEMP%\mini_super_launcher.log. Conserva
+THIRD_PARTY_NOTICES.md junto con los archivos de la aplicación.

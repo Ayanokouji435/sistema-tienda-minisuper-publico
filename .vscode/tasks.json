@@ -2,6 +2,24 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Mini Super: Generar instalador de Windows",
+      "detail": "Compila la aplicación y escribe dist/instalador/MiniSuper-Instalador.exe.",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "desktop\\build.bat"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: Abrir instalador de Windows",
+      "detail": "Abre el asistente donde se elige la carpeta de instalación.",
+      "type": "process",
+      "command": "${workspaceFolder}\\dist\\instalador\\MiniSuper-Instalador.exe",
+      "problemMatcher": []
+    },
+    {
       "label": "Mini Super: 01 Levantar SQL Server",
       "detail": "Inicia el contenedor sqlserver_local con Docker Compose.",
       "type": "shell",

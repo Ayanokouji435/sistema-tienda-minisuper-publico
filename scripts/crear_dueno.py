@@ -150,17 +150,39 @@ def main() -> int:
 
     _cargar_entorno()
     usuario = (args.usuario or input("Usuario del dueño: ")).strip()
+    nombre = (args.nombre or "Dueño").strip()
+    password = _leer_password(args.password_stdin)
+    registrar_dueno(args.db, usuario, nombre, password)
+
+    print()
+    print("Listo: se creó el DUENO inicial y los catálogos técnicos mínimos.")
+    print(f"Usuario: {usuario}")
+    print("Contraseña: la que escribiste (no se muestra ni se guarda en texto plano).")
+    print("Abre la aplicación y cambia la contraseña desde el catálogo de empleados si lo necesitas.")
+    return 0
+
+
+def hay_dueno(cur: pyodbc.Cursor) -> bool:
+    return bool(cur.execute(
+        """
+        SELECT 1 FROM dbo.empleado
+        WHERE rol = 'DUENO' AND ISNULL(eliminado, 0) = 0
+          AND ISNULL(id_estatus, 1) = 1;
+        """
+    ).fetchone())
+
+
+def registrar_dueno(db: str, usuario: str, nombre: str, password: str) -> None:
     if not USUARIO_RE.fullmatch(usuario):
         raise SystemExit("Usuario inválido: usa de 3 a 80 letras, números, punto, guion o guion bajo.")
-    nombre = (args.nombre or "Dueño").strip()
     if not nombre or len(nombre) > 120:
         raise SystemExit("El nombre debe tener entre 1 y 120 caracteres.")
-
-    password = _leer_password(args.password_stdin)
+    if len(password) < 10 or len(password.encode("utf-8")) > 72:
+        raise SystemExit("Usa una contraseña de al menos 10 caracteres y máximo 72 bytes.")
     hash_password = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
 
     try:
-        cn = _conectar(args.db)
+        cn = _conectar(db)
     except pyodbc.Error as exc:
         raise SystemExit(
             "No se pudo conectar a SQL Server. Revisa .env, que el contenedor "
@@ -170,14 +192,7 @@ def main() -> int:
     try:
         cur = cn.cursor()
         _validar_esquema(cur)
-        existente = cur.execute(
-            """
-            SELECT COUNT(*) FROM dbo.empleado
-            WHERE rol = 'DUENO' AND ISNULL(eliminado, 0) = 0
-              AND ISNULL(id_estatus, 1) = 1;
-            """
-        ).fetchone()[0]
-        if existente:
+        if hay_dueno(cur):
             raise SystemExit(
                 "Ya existe un DUENO activo. Por seguridad este script no reemplaza "
                 "ni duplica al dueño; inicia sesión con él."
@@ -215,14 +230,6 @@ def main() -> int:
         raise
     finally:
         cn.close()
-
-    print()
-    print("Listo: se creó el DUENO inicial y los catálogos técnicos mínimos.")
-    print(f"Usuario: {usuario}")
-    print("Contraseña: la que escribiste (no se muestra ni se guarda en texto plano).")
-    print("Abre la aplicación y cambia la contraseña desde el catálogo de empleados si lo necesitas.")
-    return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

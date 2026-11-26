@@ -12,13 +12,13 @@ name: minisuper
 services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
-    container_name: sqlserver_local
+    container_name: "${DB_DOCKER_CONTAINER:-sqlserver_local}"
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_PID: "Developer"
+      MSSQL_PID: "${MSSQL_PID:-Developer}"
       MSSQL_SA_PASSWORD: "${DB_PASS:?Copia .env.example a .env y define DB_PASS}"
     ports:
-      - "1433:1433"
+      - "127.0.0.1:${DB_DOCKER_PORT:-1433}:1433"
     volumes:
       - sqlserver_data:/var/opt/mssql
     healthcheck:

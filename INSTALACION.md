@@ -8,6 +8,28 @@ dueño de la tienda.
 > La aplicación se abre como ventana nativa (pywebview/WebView2), no en el
 > navegador. Al iniciar, la ventana ocupa toda la pantalla.
 
+## Instalar con el asistente de Windows
+
+1. Descarga [MiniSuper-Instalador.exe](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe). Requiere Windows x64, virtualización para WSL 2 e internet para la primera instalación.
+2. Ejecuta el instalador y elige dónde guardar la aplicación. La ruta predeterminada es `%LOCALAPPDATA%\Programs\Mini Super`. El progreso muestra la instalación de componentes y la copia de la aplicación. Si Windows pide reiniciar para configurar WSL 2, vuelve a ejecutar el instalador al regresar.
+3. Abre **Mini Super** desde el Escritorio o el menú Inicio. La carpeta elegida contiene `MiniSuper.exe` y los archivos que necesita. El asistente del primer arranque inicia Docker Desktop, descarga SQL Server Express, crea el esquema, aplica las migraciones y solicita usuario y contraseña del dueño. Si Docker solicita aceptar sus términos o completar la configuración, hazlo en su ventana y reintenta en Mini Super.
+4. Para anclar la aplicación, busca **Mini Super** en Inicio, haz clic derecho y selecciona **Anclar a la barra de tareas**. Puedes abrir con doble clic el acceso del Escritorio y con un clic el icono anclado.
+
+La configuración local, facturas y respaldos se guardan bajo `%LOCALAPPDATA%\MiniSuper\Datos`. SQL Server guarda las tablas en el volumen de Docker `minisuper-instalado_sqlserver_data` y escucha en `127.0.0.1:14339`. En cada apertura se comprueba Docker y se inicia SQL Server si hace falta.
+
+### Generar el instalador desde VS Code
+
+Instala Python, Node.js e Inno Setup 6 y prepara el entorno de compilación:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt pyinstaller
+```
+
+En **Terminal → Ejecutar tarea**, selecciona **Mini Super: Generar instalador de Windows**. La terminal muestra el progreso de compilación y la ubicación de `dist\instalador\MiniSuper-Instalador.exe`. Ejecuta **Mini Super: Abrir instalador de Windows** para probarlo.
+
+## Instalación manual desde el código fuente
+
 ## 1. Lo que necesitas
 
 | Componente | Versión recomendada | Para qué |

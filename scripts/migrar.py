@@ -103,25 +103,29 @@ def main() -> int:
             print("Para produccion usa --allow-prod --confirmar " + args.db, file=sys.stderr)
             return 2
 
+    return aplicar(args.db, down_version=args.down, dry_run=args.dry_run)
+
+
+def aplicar(db: str, *, down_version: str | None = None, dry_run: bool = False) -> int:
     migraciones = descubrir()
     if not migraciones:
         print("No hay migraciones en", MIGRATIONS)
         return 0
 
-    cn = conectar(args.db)
+    cn = conectar(db)
     try:
         cur = cn.cursor()
         asegurar_tabla(cur)
         cn.commit()
         hechas = aplicadas(cur)
 
-        if args.down:
-            pendientes = [m for m in migraciones if m[0] == args.down]
+        if down_version:
+            pendientes = [m for m in migraciones if m[0] == down_version]
             if not pendientes:
-                print(f"No existe la migracion {args.down}", file=sys.stderr)
+                print(f"No existe la migracion {down_version}", file=sys.stderr)
                 return 2
             version, nombre, _, down = pendientes[0]
-            if args.dry_run:
+            if dry_run:
                 print(f"[dry-run] down {version}_{nombre}")
                 return 0
             try:
@@ -140,7 +144,7 @@ def main() -> int:
             print("Base al dia.")
             return 0
         for version, nombre, up, _ in pendientes:
-            if args.dry_run:
+            if dry_run:
                 print(f"[dry-run] up {version}_{nombre}")
                 continue
             try:
