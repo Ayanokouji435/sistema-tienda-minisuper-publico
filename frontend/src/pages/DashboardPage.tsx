@@ -25,6 +25,7 @@ import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { TableData } from '../types'
 import { dinero, numero } from '../utils/csv'
+import { rutaLogo, tituloMarca, useIdentidad } from '../Identidad'
 
 interface DashboardData {
   acceso_financiero?: boolean
@@ -46,6 +47,7 @@ const COLORES = ['#4f46e5', '#10b981', '#f59e0b', '#f43f5e', '#0ea5e9', '#8b5cf6
 
 export function DashboardPage() {
   const { user } = useAuth()
+  const { marca } = useIdentidad()
   const { data, error, loading, reload } = useApi<DashboardData>('/api/dashboard')
 
   // Auto-refresh cada 5 minutos, con limpieza al desmontar.
@@ -90,12 +92,12 @@ export function DashboardPage() {
             <span className="pill bg-white/15 text-white ring-1 ring-white/20">{saludo}</span>
             <div className="mt-4 flex items-center gap-2.5">
               <img
-                src="/icono.svg"
-                alt="Logo del Mini Super Doña Delfi y Don Martín"
+                src={rutaLogo(marca.logo_principal)}
+                alt=""
                 className="h-11 w-11 shrink-0 rounded-xl bg-white/95 p-1 object-contain shadow-md ring-1 ring-white/40 backdrop-blur"
               />
               <p className="text-xs font-semibold uppercase tracking-widest text-white/60">
-                Mini Super Doña Delfi Y Don Martin
+                {tituloMarca(marca)}
               </p>
             </div>
             <h2 className="mt-1 text-3xl font-bold tracking-tight sm:text-4xl">{user?.nombre}</h2>

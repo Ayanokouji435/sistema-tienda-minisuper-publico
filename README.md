@@ -18,6 +18,10 @@ El programa queda en `<carpeta elegida>\MiniSuper.exe`. Por defecto se instala e
 Desktop y SQL Server si estaban detenidos. Windows o Docker pueden pedir
 autorización durante el primer uso.
 
+Entra como dueño y abre **Identidad de la tienda** para cambiar el nombre, el
+subtítulo y los logos que se muestran en la aplicación, los tickets y los
+reportes PDF. Los ajustes se conservan al cerrar y volver a abrir.
+
 ## Distribución sin datos
 
 La base que se entrega es **solo esquema**. No incluye productos, ventas,

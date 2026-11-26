@@ -12,6 +12,7 @@ import { LoginPage } from './pages/LoginPage'
 import { RegisterPage } from './pages/RegisterPage'
 import { ReportesPage } from './pages/ReportesPage'
 import { RespaldosPage } from './pages/RespaldosPage'
+import { IdentidadPage } from './pages/IdentidadPage'
 
 interface RequirePermissionProps {
   children: ReactNode
@@ -69,6 +70,7 @@ export default function App() {
       />
       <Route element={user ? <AppShell /> : <Navigate to="/login" replace />}>
         <Route index element={<DashboardPage />} />
+        <Route path="identidad" element={<RequirePermission adminOnly><IdentidadPage /></RequirePermission>} />
         <Route
           path="reportes"
           element={

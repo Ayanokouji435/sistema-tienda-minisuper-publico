@@ -4,12 +4,14 @@ import { AlertCircle, BarChart3, Boxes, CheckCircle2, LoaderCircle, LockKeyhole,
 import client from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { ThemeToggle } from '../components/ui/ThemeToggle'
+import { rutaLogo, useIdentidad } from '../Identidad'
 
 const MAX_INTENTOS = 3
 const SEGUNDOS_BLOQUEO = 30
 
 export function LoginPage() {
   const { login } = useAuth()
+  const { marca } = useIdentidad()
   const navigate = useNavigate()
   const location = useLocation()
   const mensajeExito = (location.state as { mensaje?: string } | null)?.mensaje ?? ''
@@ -23,11 +25,6 @@ export function LoginPage() {
   const [registroHabilitado, setRegistroHabilitado] = useState(false)
   const hayError = Boolean(error) || bloqueado
   const idError = 'login-error'
-
-  // El título de la ventana de inicio de sesión se fija al cargar.
-  useEffect(() => {
-    document.title = 'Mini Super Doña Delfi Y Don Martin'
-  }, [])
 
   // Bloqueo temporal en cliente: se libera solo sin cerrar la aplicacion.
   useEffect(() => {
@@ -95,14 +92,14 @@ export function LoginPage() {
         <div className="relative flex items-center gap-4">
           <div className="grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-white/95 p-1.5 shadow-2xl shadow-indigo-950/30 ring-1 ring-white/40 backdrop-blur">
             <img
-              src="/icono.svg"
-              alt="Logo vectorial del Mini Super Doña Delfi y Don Martín"
+              src={rutaLogo(marca.logo_principal)}
+              alt=""
               className="h-full w-full rounded-xl object-contain"
             />
           </div>
           <div className="min-w-0">
-            <p className="text-xl font-bold">Mini Super</p>
-            <p className="text-sm text-white/60">Doña Delfi y Don Martín</p>
+            <p className="break-words text-xl font-bold">{marca.nombre}</p>
+            {marca.subtitulo && <p className="break-words text-sm text-white/60">{marca.subtitulo}</p>}
           </div>
         </div>
 
@@ -134,7 +131,7 @@ export function LoginPage() {
             ))}
           </div>
         </div>
-        <p className="relative text-xs text-white/40">© {new Date().getFullYear()} Mini Super · Sistema interno</p>
+        <p className="relative text-xs text-white/40">© {new Date().getFullYear()} {marca.nombre} · Sistema interno</p>
       </section>
 
       <section className="flex items-center justify-center bg-slate-50 px-5 py-12 dark:bg-slate-950">
@@ -151,8 +148,8 @@ export function LoginPage() {
               </div>
               <div className="flex items-center gap-3 lg:mt-4 lg:justify-center">
                 <img
-                  src="/2.png"
-                  alt="Logo del Mini Super Doña Delfi y Don Martín"
+                  src={rutaLogo(marca.logo_secundario)}
+                  alt={marca.nombre}
                   className="h-12 w-12 shrink-0 rounded-xl object-contain shadow-sm ring-1 ring-slate-200 lg:hidden dark:ring-slate-600"
                 />
                 <div className="min-w-0">

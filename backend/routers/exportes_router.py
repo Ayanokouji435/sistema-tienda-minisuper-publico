@@ -34,6 +34,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import (
     Paragraph,
     SimpleDocTemplate,
@@ -43,6 +44,7 @@ from reportlab.platypus import (
 )
 
 from ..auth import require_permission
+from ..branding import leer_marca
 from ..legacy import legacy
 from ..utils import json_safe, texto_excel_seguro
 
@@ -53,7 +55,6 @@ router = APIRouter(prefix="/api/exportes", tags=["exportes"])
 TIPOS = ("ventas", "compras", "inventario", "reporte", "corte")
 MONEY_FORMAT = '"$"#,##0.00'
 QTY_FORMAT = "#,##0.##"
-NOMBRE_TIENDA = "Mini Super Doña Delfi Y Don Martin"
 
 BLUE_FILL = PatternFill(fill_type="solid", fgColor="1A73E8")
 GRAY_FILL = PatternFill(fill_type="solid", fgColor="F2F2F2")
@@ -450,8 +451,10 @@ def _escape_xml(texto: Any) -> str:
     )
 
 
-def _logo_reader() -> ImageReader | None:
+def _logo_reader(imagen: bytes | None = None) -> ImageReader | None:
     """Logo ``2.png`` de la raíz del proyecto (o de ``_MEIPASS`` en el .exe)."""
+    if imagen:
+        return ImageReader(io.BytesIO(imagen))
     raiz = Path(__file__).resolve().parent.parent.parent
     base = Path(getattr(sys, "_MEIPASS", raiz))
     for ruta in (base / "2.png", raiz / "2.png"):
@@ -551,7 +554,7 @@ def _estilos_pdf() -> dict[str, ParagraphStyle]:
     }
 
 
-def _dibujar_cabecera(canvas: Any, doc: Any, logo: ImageReader | None, fecha: str) -> None:
+def _dibujar_cabecera(canvas: Any, doc: Any, logo: ImageReader | None, fecha: str, nombre: str) -> None:
     """Banda oscura con logo, nombre de la tienda y fecha de generación."""
     ancho, alto = letter
     canvas.saveState()
@@ -564,7 +567,7 @@ def _dibujar_cabecera(canvas: Any, doc: Any, logo: ImageReader | None, fecha: st
     if logo is not None:
         try:
             ancho_img, alto_img = logo.getSize()
-            altura = 20 * mm
+            altura = min(20 * mm, 34 * mm * alto_img / ancho_img)
             ancho_dibujo = ancho_img * altura / alto_img
             canvas.drawImage(
                 logo, x, alto - 15 * mm - altura / 2,
@@ -575,8 +578,10 @@ def _dibujar_cabecera(canvas: Any, doc: Any, logo: ImageReader | None, fecha: st
             pass
 
     canvas.setFillColor(colors.white)
-    canvas.setFont("Helvetica-Bold", 12)
-    canvas.drawString(x, alto - 13 * mm, NOMBRE_TIENDA)
+    ancho_nombre = stringWidth(nombre, "Helvetica-Bold", 12)
+    tamano = min(12, 12 * (ancho - x - 18 * mm) / max(ancho_nombre, 1))
+    canvas.setFont("Helvetica-Bold", tamano)
+    canvas.drawString(x, alto - 13 * mm, nombre)
     canvas.setFont("Helvetica", 8)
     canvas.setFillColor(colors.HexColor("#AAD4F5"))
     canvas.drawString(x, alto - 20 * mm, f"Generado el {fecha}")
@@ -704,7 +709,8 @@ def _pdf_bytes(tipo: str, datos: dict[str, Any], desde: str, hasta: str) -> byte
     """Genera el PDF profesional con reportlab: funciona sin sesión gráfica."""
     titulo = _titulo(tipo)
     fecha = date.today().strftime("%d/%m/%Y")
-    logo = _logo_reader()
+    marca = leer_marca()
+    logo = _logo_reader(marca.logo("secundario"))
     estilos = _estilos_pdf()
 
     buffer = io.BytesIO()
@@ -715,8 +721,8 @@ def _pdf_bytes(tipo: str, datos: dict[str, Any], desde: str, hasta: str) -> byte
         rightMargin=18 * mm,
         topMargin=34 * mm,
         bottomMargin=20 * mm,
-        title=f"{titulo} - {NOMBRE_TIENDA}",
-        author=NOMBRE_TIENDA,
+        title=f"{titulo} - {marca.titulo}",
+        author=marca.titulo,
         subject=f"Periodo {_mx(desde)} a {_mx(hasta)}",
     )
 
@@ -743,7 +749,7 @@ def _pdf_bytes(tipo: str, datos: dict[str, Any], desde: str, hasta: str) -> byte
         historia.append(Paragraph("Sin datos de detalle para el periodo.", estilos["nota"]))
 
     def dibujar(canvas: Any, doc: Any) -> None:
-        _dibujar_cabecera(canvas, doc, logo, fecha)
+        _dibujar_cabecera(canvas, doc, logo, fecha, marca.titulo)
         _dibujar_pie(canvas, doc, titulo, fecha)
 
     documento.build(historia, onFirstPage=dibujar, onLaterPages=dibujar)

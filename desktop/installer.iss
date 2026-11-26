@@ -1,4 +1,4 @@
-#define Version "1.0.0"
+#define Version "1.0.1"
 
 [Setup]
 AppId=MiniSuper.Desktop

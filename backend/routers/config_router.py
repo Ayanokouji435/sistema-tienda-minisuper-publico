@@ -8,21 +8,64 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..auth import require_admin
+from ..branding import MAX_LOGO_BYTES, actualizar_marca, leer_marca, normalizar_logo
 from ..legacy import legacy
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/config", tags=["config"])
+identidad_router = APIRouter(prefix="/api/identidad", tags=["identidad"])
 
 # La clave es la PK VARCHAR(100) de dbo.app_config, así que se limita su forma.
 CLAVE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,99}$")
 VALOR_MAX_LEN = 2000
+
+
+@identidad_router.get("")
+def obtener_identidad(response: Response) -> dict[str, str | bool]:
+    response.headers["Cache-Control"] = "no-store"
+    return leer_marca().datos_publicos()
+
+
+@identidad_router.get("/logo/{tipo}")
+def obtener_logo(tipo: Literal["principal", "secundario"]) -> Response:
+    imagen = leer_marca().logo(tipo)
+    if imagen is None:
+        raise HTTPException(status_code=404, detail="No hay un logo personalizado.")
+    return Response(imagen, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@identidad_router.put("")
+def guardar_identidad(
+    nombre: str = Form(max_length=70),
+    subtitulo: str = Form(default="", max_length=70),
+    principal: UploadFile | None = File(default=None),
+    secundario: UploadFile | None = File(default=None),
+    quitar_principal: bool = Form(default=False),
+    quitar_secundario: bool = Form(default=False),
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, str | bool]:
+    nombre = " ".join(nombre.split())
+    if not nombre:
+        raise HTTPException(status_code=422, detail="Escribe el nombre de la tienda.")
+    cambios = {"nombre": nombre, "subtitulo": " ".join(subtitulo.split())}
+    for tipo, archivo, quitar in (
+        ("principal", principal, quitar_principal), ("secundario", secundario, quitar_secundario),
+    ):
+        if archivo is not None:
+            try:
+                cambios[tipo] = normalizar_logo(archivo.file.read(MAX_LOGO_BYTES + 1))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        elif quitar:
+            cambios[tipo] = None
+    return actualizar_marca(**cambios).datos_publicos()
 
 
 class ConfigValorRequest(BaseModel):

@@ -687,7 +687,7 @@ def _ticket_html_con_logo(html: str) -> str:
 
     # 2) El logo debe estar incluso si el legado no lo pudo resolver.
     inserciones: list[str] = []
-    if RUTA_LOGO_TICKET not in html:
+    if RUTA_LOGO_TICKET not in html and 'src="data:image/png;base64,' not in html:
         inserciones.append(
             '<div class="logo">'
             f'<img src="{RUTA_LOGO_TICKET}" width="100" '

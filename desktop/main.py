@@ -33,9 +33,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from desktop import setup_runtime
+from backend.branding import leer_marca
 
 LOG_FILE = Path(tempfile.gettempdir()) / "mini_super_launcher.log"
-TITULO_POR_DEFECTO = "Mini Super Doña Delfi Y Don Martin"
 COMPOSE = ROOT / "compose.yaml"
 INSTALADO = getattr(sys, "frozen", False) and COMPOSE.is_file()
 
@@ -169,18 +169,7 @@ def esperar_servidor(puerto: int, timeout: float = 180) -> None:
     raise RuntimeError("El servidor local no respondió a tiempo.")
 
 
-def titulo_aplicacion() -> str:
-    """Título de la ventana: el ``APP_TITLE`` del legado (poe_final_2.2.py:70)."""
-    try:
-        from backend.legacy import legacy as modulo_legado
-
-        return str(getattr(modulo_legado, "APP_TITLE", "") or TITULO_POR_DEFECTO)
-    except Exception as exc:  # pragma: no cover - el legado ya se cargo para la API
-        log(f"[Ventana] No se pudo leer APP_TITLE del legado: {exc}")
-        return TITULO_POR_DEFECTO
-
-
-def icono_ventana() -> str | None:
+def icono_ventana(logo: bytes | None = None) -> str | None:
     """Convierte el logotipo del legado en un .ico para ``webview.start(icon=...)``.
 
     pywebview toma el icono en ``start`` (no en ``create_window``) y Windows
@@ -194,10 +183,15 @@ def icono_ventana() -> str | None:
     imagen = None
     try:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtCore import Qt
         from PyQt5.QtGui import QImage, QPainter
         from PyQt5.QtSvg import QSvgRenderer
 
-        if svg.is_file():
+        if logo is not None:
+            imagen = QImage.fromData(logo, "PNG").scaled(
+                256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation,
+            )
+        elif svg.is_file():
             render = QSvgRenderer(str(svg))
             if not render.isValid():
                 raise RuntimeError("El SVG del logotipo no es válido")
@@ -312,8 +306,9 @@ def main() -> None:
 
     import webview
 
-    titulo = titulo_aplicacion()
-    icono = icono_ventana()
+    marca = leer_marca()
+    titulo = marca.titulo
+    icono = icono_ventana(marca.principal)
     log(f"Ventana: {titulo} · icono={'sí' if icono else 'no'}")
     log("API JS registrada: window.pywebview.api.cerrar_app() (cierre al 3.er intento).")
 

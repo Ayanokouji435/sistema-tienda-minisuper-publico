@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AlertCircle, ArrowLeft, LoaderCircle, LockKeyhole, ShieldCheck, Store, UserPlus, UserRound } from 'lucide-react'
+import { AlertCircle, ArrowLeft, LoaderCircle, LockKeyhole, ShieldCheck, UserPlus, UserRound } from 'lucide-react'
 import client, { errorMessage } from '../api/client'
 import { ThemeToggle } from '../components/ui/ThemeToggle'
+import { rutaLogo, useIdentidad } from '../Identidad'
 
 interface RegistroExito {
   mensaje: string
@@ -10,6 +11,7 @@ interface RegistroExito {
 
 export function RegisterPage() {
   const navigate = useNavigate()
+  const { marca } = useIdentidad()
   const [nombre, setNombre] = useState('')
   const [usuario, setUsuario] = useState('')
   const [password, setPassword] = useState('')
@@ -20,9 +22,7 @@ export function RegisterPage() {
   const hayError = Boolean(error)
   const idError = 'registro-error'
 
-  // El título de la ventana de registro se fija al cargar.
   useEffect(() => {
-    document.title = 'Registro · Mini Super Doña Delfi Y Don Martin'
     let vigente = true
     client.get<{ habilitado: boolean }>('/api/auth/register-status')
       .then(({ data }) => { if (vigente) setRegistroHabilitado(data.habilitado) })
@@ -93,11 +93,11 @@ export function RegisterPage() {
         <div className="login-orb retrasado -bottom-32 -left-20 h-96 w-96 bg-sky-400/25" />
         <div className="relative flex items-center gap-3">
           <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-white/10 ring-1 ring-white/20 backdrop-blur">
-            <Store className="h-6 w-6" />
+            <img src={rutaLogo(marca.logo_principal)} alt="" className="h-10 w-10 object-contain" />
           </div>
           <div className="min-w-0">
-            <p className="font-bold">Mini Super</p>
-            <p className="text-xs text-white/60">Doña Delfi y Don Martín</p>
+            <p className="break-words font-bold">{marca.nombre}</p>
+            {marca.subtitulo && <p className="break-words text-xs text-white/60">{marca.subtitulo}</p>}
           </div>
         </div>
 
@@ -114,7 +114,7 @@ export function RegisterPage() {
             compras ni cambios en el sistema.
           </p>
         </div>
-        <p className="relative text-xs text-white/40">© {new Date().getFullYear()} Mini Super · Sistema interno</p>
+        <p className="relative text-xs text-white/40">© {new Date().getFullYear()} {marca.nombre} · Sistema interno</p>
       </section>
 
       <section className="flex items-center justify-center bg-slate-50 px-5 py-12 dark:bg-slate-950">

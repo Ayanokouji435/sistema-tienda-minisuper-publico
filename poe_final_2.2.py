@@ -3223,6 +3223,10 @@ def fetch_dashboard_metrics():
 
 
 def build_sale_ticket_html(id_venta: int, cashier_name: str) -> str:
+    from backend.branding import leer_marca
+    import base64
+
+    marca = leer_marca()
     from html import escape
 
     row = db_fetchone("""
@@ -3259,11 +3263,14 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str) -> str:
 
     logo_html = ""
     try:
-        logo_path = resolve_logo_path()
-        if logo_path:
+        logo_uri = ""
+        if marca.principal:
+            logo_uri = "data:image/png;base64," + base64.b64encode(marca.principal).decode("ascii")
+        elif logo_path := resolve_logo_path():
             from PyQt5.QtCore import QUrl
             logo_uri = QUrl.fromLocalFile(logo_path).toString()
 
+        if logo_uri:
             logo_html = f"""
             <div class="logo">
                 <img src="{logo_uri}" width="100" style="max-width:100px; height:auto;">
@@ -3413,7 +3420,7 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str) -> str:
 
         {logo_html}
 
-        <div class="store">{escape(APP_TITLE.upper())}</div>
+        <div class="store">{escape(marca.titulo)}</div>
         <div class="badge">FOLIO #{folio_txt}</div>
 
         <table width="100%" cellspacing="0" cellpadding="0" class="meta">

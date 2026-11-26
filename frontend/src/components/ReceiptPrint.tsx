@@ -72,7 +72,7 @@ export function sanitizarHtmlTicket(html: string): string {
  */
 export function instalarFallbackLogo(root: ParentNode): void {
   const nombreTienda = root.querySelector('.store')?.textContent?.trim() || NOMBRE_TIENDA_TICKET
-  root.querySelectorAll<HTMLImageElement>(`img[src="${RUTA_LOGO_TICKET}"]`).forEach((img) => {
+  root.querySelectorAll<HTMLImageElement>('.logo img').forEach((img) => {
     if (img.dataset.logoFallback === 'instalado') return
     img.dataset.logoFallback = 'instalado'
     if (!img.alt) img.alt = nombreTienda

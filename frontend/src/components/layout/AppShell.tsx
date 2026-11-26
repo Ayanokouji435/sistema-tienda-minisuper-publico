@@ -10,6 +10,7 @@ import {
   LogOut,
   Menu,
   Package,
+  Paintbrush,
   ShoppingCart,
   RefreshCcw,
   SlidersHorizontal,
@@ -26,6 +27,7 @@ import { inactividadExpirada, marcarActividad } from '../../auth/actividad'
 import type { AuthUser } from '../../types'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { ThemeToggle } from '../ui/ThemeToggle'
+import { rutaLogo, useIdentidad } from '../../Identidad'
 
 interface NavItem {
   to: string
@@ -73,6 +75,7 @@ const NAV: { titulo: string; items: NavItem[] }[] = [
       { to: '/catalogos?tab=clientes', label: 'Clientes', icon: Users, adminOnly: true, tab: 'clientes' },
       { to: '/catalogos?tab=proveedores', label: 'Proveedores', icon: Truck, adminOnly: true, tab: 'proveedores' },
       { to: '/respaldos', label: 'Respaldos BD', icon: DatabaseBackup, adminOnly: true },
+      { to: '/identidad', label: 'Identidad de la tienda', icon: Paintbrush, adminOnly: true },
     ],
   },
 ]
@@ -111,10 +114,12 @@ const TITULOS: Record<string, string> = {
   '/inventario': 'Inventario',
   '/catalogos': 'Catálogos',
   '/respaldos': 'Respaldos de base de datos',
+  '/identidad': 'Identidad de la tienda',
 }
 
 export function AppShell() {
   const { user, logout } = useAuth()
+  const { marca } = useIdentidad()
   const navigate = useNavigate()
   const location = useLocation()
   const [abierto, setAbierto] = useState(false)
@@ -146,11 +151,6 @@ export function AppShell() {
       eventos.forEach((evento) => window.removeEventListener(evento, tocar))
     }
   }, [logout, navigate])
-
-  // Se usa texto plano: los emojis no aportaban información y rompían el título.
-  useEffect(() => {
-    document.title = 'Mini Super Doña Delfi y Don Martin'
-  }, [])
 
   const estadoBd = useApi<{ status: string; mensaje: string }>('/api/health/db')
   const bdConectada = estadoBd.data?.status === 'ok'
@@ -195,14 +195,14 @@ export function AppShell() {
         <div className="flex items-center gap-3 px-5 py-6">
           <div className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-2xl bg-white p-0.5 shadow-lg shadow-brand-900/40 ring-1 ring-white/20">
             <img
-              src="/icono.svg"
-              alt="Logo del Mini Super Doña Delfi y Don Martín"
+              src={rutaLogo(marca.logo_principal)}
+              alt=""
               className="h-full w-full rounded-xl object-contain"
             />
           </div>
           <div className="min-w-0">
-            <p className="truncate text-sm font-bold text-white">Mini Super</p>
-            <p className="truncate text-[11px] text-slate-400">Doña Delfi y Don Martín</p>
+            <p className="truncate text-sm font-bold text-white">{marca.nombre}</p>
+            {marca.subtitulo && <p className="truncate text-[11px] text-slate-400">{marca.subtitulo}</p>}
           </div>
           <button
             type="button"
@@ -304,8 +304,8 @@ export function AppShell() {
             <Menu className="h-5 w-5" />
           </button>
           <img
-            src="/2.png"
-            alt="Logo del Mini Super Doña Delfi y Don Martín"
+            src={rutaLogo(marca.logo_secundario)}
+            alt={marca.nombre}
             className="h-8 w-8 shrink-0 rounded-lg object-contain shadow-sm ring-1 ring-slate-200 lg:hidden"
           />
           <div className="min-w-0">

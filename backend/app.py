@@ -115,6 +115,7 @@ for router in (
     catalogos_router.router,
     clientes_router.router,
     config_router.router,
+    config_router.identidad_router,
     dashboard_router.router,
     exportes_router.router,
     facturas_router.router,
