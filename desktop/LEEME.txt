@@ -1,0 +1,37 @@
+MINI SUPER - APLICACION DE ESCRITORIO
+=====================================
+
+ARRANQUE
+--------
+Doble clic en:  dist\MiniSuper\MiniSuper.exe
+
+La aplicación:
+  1. Enciende el contenedor sqlserver_local si está detenido (requiere Docker Desktop).
+  2. Levanta la API y la interfaz en un puerto local.
+  3. Abre la ventana nativa con el panel de gestión.
+
+Si Docker no está disponible, la app intenta conectarse igualmente a la BD
+configurada en .env (127.0.0.1,1433).
+
+RECOMPILAR
+----------
+Ejecutar:  desktop\build.bat
+Genera la carpeta completa en:  dist\MiniSuper\
+
+Se puede copiar toda la carpeta dist\MiniSuper a otro equipo con Windows 10/11
+y ejecutar MiniSuper.exe (WebView2 ya viene con Microsoft Edge).
+
+CONFIGURACION
+-------------
+Las credenciales de SQL Server se leen del entorno o de %APPDATA%\MiniSuper\.env
+(ver .env.example). El .env ya NO se incluye en el paquete; configura esos valores
+en el equipo de destino antes de ejecutar la aplicación.
+
+El empaquetado incluye THIRD_PARTY_NOTICES.md con los avisos de licencias de
+terceros; consérvalo junto al ejecutable.
+
+DIAGNOSTICO
+-----------
+Si la ventana no aparece, revisar:
+  %TEMP%\mini_super_launcher.log
+  sistema_tienda.log (dentro de la carpeta de la aplicación)

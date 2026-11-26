@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.log
+
+# Node / frontend
+node_modules/
+frontend/dist/
+tsconfig.tsbuildinfo
+
+# Empaquetado
+build/
+dist/
+
+# Entorno
+.venv/
+.env
+
+# Archivos temporales del manual
+/manual/assets/_pdf/
+/manual/assets/tmp-*.png

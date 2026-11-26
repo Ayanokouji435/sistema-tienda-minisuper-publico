@@ -1,0 +1,89 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Mini Super: 01 Levantar SQL Server",
+      "detail": "Inicia el contenedor sqlserver_local con Docker Compose.",
+      "type": "shell",
+      "command": "docker compose up -d --wait sqlserver",
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 02 Crear esquema",
+      "detail": "Crea la base Gestion_completa_2 y sus tablas. No inserta datos de tienda.",
+      "type": "shell",
+      "command": "docker compose run --rm sql-init",
+      "dependsOn": "Mini Super: 01 Levantar SQL Server",
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 03 Instalar dependencias Python",
+      "detail": "Crea el entorno si falta e instala backend/requirements.txt.",
+      "type": "shell",
+      "command": "if (-not (Test-Path .venv\\Scripts\\python.exe)) { python -m venv .venv }; .venv\\Scripts\\python.exe -m pip install -r backend\\requirements.txt",
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 04 Aplicar migraciones",
+      "detail": "Agrega las columnas y tablas de seguridad que usa la aplicación.",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe scripts\\migrar.py --db Gestion_completa_2 --allow-prod --confirmar Gestion_completa_2",
+      "dependsOn": [
+        "Mini Super: 02 Crear esquema",
+        "Mini Super: 03 Instalar dependencias Python"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 05 Instalar dependencias Frontend",
+      "detail": "Descarga las librerías de React/Vite.",
+      "type": "shell",
+      "command": "npm install",
+      "options": { "cwd": "${workspaceFolder}/frontend" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 06 Crear primer DUENO",
+      "detail": "Pide usuario y contraseña; no hay contraseña por defecto.",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe scripts\\crear_dueno.py",
+      "dependsOn": "Mini Super: 04 Aplicar migraciones",
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 07 Compilar interfaz",
+      "detail": "Genera frontend/dist, que es lo que carga la ventana nativa.",
+      "type": "shell",
+      "command": "npm run build",
+      "options": { "cwd": "${workspaceFolder}/frontend" },
+      "dependsOn": "Mini Super: 05 Instalar dependencias Frontend",
+      "dependsOrder": "sequence",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 08 Abrir aplicación",
+      "detail": "Abre la aplicación de escritorio (pantalla completa).",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe desktop\\main.py",
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 09 Servidor de desarrollo",
+      "detail": "Opcional para programar: API con recarga automática.",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe -m uvicorn backend.app:app --reload",
+      "problemMatcher": []
+    },
+    {
+      "label": "Mini Super: 10 Apagar SQL Server",
+      "detail": "Detiene el contenedor; los datos del volumen se conservan.",
+      "type": "shell",
+      "command": "docker compose stop sqlserver",
+      "problemMatcher": []
+    }
+  ]
+}

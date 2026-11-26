@@ -1,0 +1,331 @@
+# Instalación y primer arranque — Mini Super
+
+Esta guía deja la aplicación de escritorio funcionando en Windows 10/11, con
+SQL Server en Docker y una base **solo de esquema**. No incluye productos,
+ventas, compras, clientes ni empleados de ejemplo: esos datos los captura el
+dueño de la tienda.
+
+> La aplicación se abre como ventana nativa (pywebview/WebView2), no en el
+> navegador. Al iniciar, la ventana ocupa toda la pantalla.
+
+## 1. Lo que necesitas
+
+| Componente | Versión recomendada | Para qué |
+|---|---|---|
+| Windows | 10/11 de 64 bits | Sistema operativo |
+| Docker Desktop | Última estable, con WSL 2 | Ejecutar SQL Server |
+| Python | 3.11 o superior | Backend y lanzador |
+| Node.js | 20 LTS o superior | Compilar la interfaz |
+| Microsoft ODBC Driver 18 for SQL Server | 18.x | Conexión Python ↔ SQL Server |
+| WebView2 Runtime | Última | Motor de la ventana nativa |
+
+Descargas oficiales:
+
+- Docker Desktop: <https://www.docker.com/products/docker-desktop/>
+- Python: <https://www.python.org/downloads/windows/> (marca *Add Python to PATH*)
+- Node.js: <https://nodejs.org/en/download>
+- ODBC Driver 18: <https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server>
+- WebView2: <https://developer.microsoft.com/microsoft-edge/webview2/>
+
+Comprueba las herramientas en PowerShell:
+
+```powershell
+docker --version
+docker compose version
+python --version
+node --version
+npm --version
+```
+
+Si Docker no abre, inicia Docker Desktop y espera a que diga **Engine running**.
+
+## 2. Preparar el proyecto
+
+1. Descarga o clona la carpeta del proyecto y ábrela en VS Code.
+2. Copia el archivo de ejemplo:
+
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+3. Edita `.env` con un editor. Ejemplo:
+
+   ```dotenv
+   DB_SERVER=127.0.0.1,1433
+   DB_NAME=Gestion_completa_2
+   DB_USER=sa
+   DB_PASS=MiniSuper_2026!CambiaEstaClave
+   JWT_SECRET=pega-aqui-una-cadena-larga-y-aleatoria
+   ALLOW_PUBLIC_REGISTER=false
+   COOKIE_SECURE=auto
+   JWT_EXPIRE_MINUTES=480
+   ```
+
+   Reglas de `DB_PASS`: mínimo 8 caracteres y al menos tres de estos grupos:
+   mayúsculas, minúsculas, números y símbolos. Evita `$`, comillas y barras para
+   no complicar Docker Compose. **No uses la contraseña de ejemplo.**
+
+   Genera `JWT_SECRET` con:
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+
+4. Verifica que `.env` no se suba a Git. Ya está en `.gitignore`.
+
+## 3. Levantar SQL Server
+
+La base corre en un contenedor llamado `sqlserver_local`, en el puerto 1433.
+La primera vez Docker descarga la imagen de SQL Server 2022 (puede tardar varios
+minutos y ocupar varios GB).
+
+```powershell
+docker compose up -d --wait sqlserver
+```
+
+Comprueba que esté sano:
+
+```powershell
+docker compose ps
+docker logs --tail 30 sqlserver_local
+```
+
+Debe aparecer `healthy` o `running`. Si el puerto 1433 ya está ocupado por otro
+SQL Server, detén ese servicio o cambia el puerto en `compose.yaml` y en
+`DB_SERVER`.
+
+## 4. Crear el esquema (sin datos de tienda)
+
+Este paso crea la base `Gestion_completa_2`, sus 16 tablas, vistas, índices,
+disparadores y procedimientos. **No crea productos, ventas ni empleados.**
+
+```powershell
+docker compose run --rm sql-init
+```
+
+Si la base ya existe, el comando lo detecta y no la vuelve a crear. Para una
+instalación desde cero, el resultado termina con:
+
+```text
+Esquema creado. Ahora aplica las migraciones con scripts/migrar.py.
+```
+
+## 5. Aplicar las migraciones
+
+Las migraciones agregan columnas y tablas de seguridad que el código nuevo
+necesita (sesiones, auditoría, bloqueo de intentos, integridad de ventas).
+
+```powershell
+.venv\Scripts\python.exe scripts\migrar.py --db Gestion_completa_2 --allow-prod --confirmar Gestion_completa_2
+```
+
+Debe mostrar:
+
+```text
+UP 0001_auth_seguridad
+UP 0002_ventas_integridad
+UP 0003_seguridad_operativa
+UP 0004_factura_ruta_larga
+Base al dia.
+```
+
+`--allow-prod` y `--confirmar` son obligatorios porque el nombre no termina en
+`_test`. Son una protección para no aplicar cambios por accidente a una base
+equivocada.
+
+## 6. Instalar Python, Node y compilar
+
+### 6.1 Entorno de Python
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
+
+### 6.2 Dependencias de la interfaz
+
+```powershell
+cd frontend
+npm install
+npm run build
+cd ..
+```
+
+`npm run build` genera `frontend/dist`. La ventana nativa carga esa carpeta; si
+no existe, la pantalla puede quedar en blanco.
+
+## 7. Crear el primer DUENO
+
+La base no trae usuarios ni contraseñas. Este paso crea el único dueño inicial,
+los estatus `Activo/Inactivo` y el cliente genérico `Público general`. Sigue sin
+crear productos ni ventas.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\crear_dueno.py
+```
+
+El script pide:
+
+1. Usuario (por ejemplo `dueno`).
+2. Contraseña, mínimo 10 caracteres (no se muestra al escribir).
+3. Confirmación.
+
+No hay contraseña por defecto. Si ya existe un DUENO activo, el script se niega
+a crear otro: así se evita duplicar o reemplazar al propietario.
+
+## 8. Abrir la aplicación de escritorio
+
+```powershell
+.\.venv\Scripts\python.exe desktop\main.py
+```
+
+La aplicación:
+
+1. Comprueba/inicia el contenedor `sqlserver_local`.
+2. Levanta la API local en `127.0.0.1`.
+3. Abre la ventana nativa **en pantalla completa**.
+4. Muestra la pantalla de inicio de sesión.
+
+Entra con el usuario y la contraseña que creaste. Para cerrar la ventana usa
+`Alt+F4` (la pantalla completa no muestra la barra de título).
+
+## 9. Primeros datos: de cero a la primera venta
+
+El orden importa porque un producto necesita una categoría.
+
+1. **Categorías** → `Nuevo` → escribe el nombre (por ejemplo `Bebidas`) → guardar.
+2. **Productos** → `Nuevo` → nombre, categoría, precio de compra, precio de venta,
+   stock, stock mínimo y código de barras si lo tienes.
+3. **Empleados** (opcional): crea cajeros o supervisores. El rol DUENO no se
+   puede asignar desde la interfaz; solo existe el dueño inicial.
+4. **Ventas** → `Nueva venta` → busca el producto por nombre/código → agrega →
+   elige método de pago → confirma.
+
+El cliente `Público general` se crea automáticamente para que la primera venta
+no falle por falta de cliente. Si borras ese cliente, crea otro con ese nombre
+desde **Clientes**.
+
+### Roles incluidos
+
+| Rol | Uso típico | Alcance |
+|---|---|---|
+| DUENO | Propietario | Todo, incluidos reportes, respaldos y empleados |
+| SUPERVISOR | Encargado | Ventas, compras, inventario, reportes y catálogos |
+| CAJERO | Caja | Ventas y consulta; sin compras ni ajustes |
+| BODEGUERO | Almacén | Productos, stock y compras; sin ventas |
+| PROMOTOR | Promociones | Catálogo y promociones, sin caja |
+
+Los permisos se pueden ajustar por empleado desde **Catálogos → Empleados**.
+
+## 10. Uso diario
+
+- **Panel principal**: ventas del día, ticket promedio, stock bajo y agotados.
+- **Ventas**: historial, nueva venta, exportación a Excel/CSV.
+- **Compras**: registro de entradas y facturas de proveedor.
+- **Inventario**: existencias, movimientos (kardex), ajustes y consulta.
+- **Corte de caja**: efectivo/tarjeta/transferencia y diferencia contra el sistema.
+- **Reportes**: ventas vs compras, utilidad estimada, productos más vendidos.
+- **Respaldos BD**: copia `.bak`, restauración y tarea automática semanal.
+
+## 11. Respaldos y restauración
+
+1. Entra como DUENO.
+2. Abre **Respaldos BD**.
+3. Pulsa **Crear respaldo**. La copia se guarda en la carpeta que muestra la
+   pantalla (por defecto `Documentos\RespaldosBD`).
+4. Copia esa carpeta a otro disco o a la nube. Un respaldo en el mismo equipo no
+   protege contra robo, incendio o fallo del disco.
+5. Para restaurar: escribe la ruta del `.bak`, la contraseña del DUENO y pulsa
+   **Restaurar**. La restauración reemplaza la base actual.
+
+Haz un respaldo antes de actualizar el programa o la base. Prueba la
+restauración en una base de prueba, no directamente en la operación del día.
+
+## 12. Seguridad mínima
+
+- Cambia la contraseña de ejemplo y no la compartas.
+- `ALLOW_PUBLIC_REGISTER=false` impide que cualquiera se registre; el registro
+  público, si se activa, crea solo cajeros deshabilitados.
+- No publiques `.env` ni la carpeta de respaldos en Git.
+- Usa una cuenta de Windows con contraseña y bloqueo automático.
+- Revisa **Respaldos BD** cada semana.
+- Si el equipo se comparte, crea un usuario por empleado; no todos deben usar
+  la cuenta del dueño.
+
+## 13. Problemas frecuentes
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| `docker: command not found` | Docker no instalado o PATH | Instala Docker Desktop y reinicia la terminal |
+| `Cannot connect to the Docker daemon` | Docker Desktop apagado | Ábrelo y espera *Engine running* |
+| `port is already allocated` | Otro SQL Server usa 1433 | Detén el otro servicio o cambia el puerto |
+| `No se encontró el controlador ODBC` | Falta ODBC Driver 18 | Instálalo y reinicia |
+| `Faltan migraciones de seguridad` | No se ejecutó el paso 5 | Ejecuta `scripts\migrar.py` con los dos flags |
+| `Ya existe un DUENO activo` | Instalación ya inicializada | Inicia sesión; no ejecutes otra vez el script |
+| La ventana queda en blanco | No existe `frontend/dist` | `cd frontend; npm run build` |
+| `No hay cliente disponible` | Se borró `Público general` | Créalo en **Clientes** |
+| Error de contraseña SQL | `DB_PASS` no cumple la política | Usa 8+ caracteres con mayúscula, minúscula, número y símbolo |
+| La app no abre | Puerto local ocupado o error de Python | Revisa la consola y `%TEMP%\mini_super_launcher.log` |
+
+Si necesitas reiniciar la base **desde cero** en una instalación nueva:
+
+```powershell
+docker compose down -v
+```
+
+> `-v` borra el volumen de SQL Server y **todos los datos**. No lo uses en una
+> tienda que ya opera sin haber copiado el respaldo.
+
+## 14. Actualizar una instalación existente
+
+1. Haz un respaldo desde la aplicación y copia el `.bak` fuera del equipo.
+2. Detén la aplicación.
+3. Actualiza el código.
+4. Ejecuta:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+   cd frontend
+   npm install
+   npm run build
+   cd ..
+   .\.venv\Scripts\python.exe scripts\migrar.py --db Gestion_completa_2 --allow-prod --confirmar Gestion_completa_2
+   ```
+
+5. Abre la aplicación y prueba login, una venta de prueba y un reporte.
+
+## 15. Atajos de VS Code
+
+Abre **Terminal → Run Task** y elige una tarea:
+
+| Tarea | Qué hace |
+|---|---|
+| `01 Levantar SQL Server` | `docker compose up -d --wait sqlserver` |
+| `02 Crear esquema` | Crea la base y tablas (solo esquema) |
+| `03 Instalar dependencias Python` | Crea `.venv` e instala requisitos |
+| `04 Aplicar migraciones` | Aplica `0001`–`0004` |
+| `05 Instalar dependencias Frontend` | `npm install` |
+| `06 Crear primer DUENO` | Pide usuario y contraseña |
+| `07 Compilar interfaz` | `npm run build` |
+| `08 Abrir aplicación` | Abre la ventana nativa fullscreen |
+| `09 Servidor de desarrollo` | API con recarga (solo programadores) |
+| `10 Apagar SQL Server` | Detiene el contenedor sin borrar datos |
+
+## 16. Lista de verificación
+
+- [ ] Docker Desktop encendido.
+- [ ] `.env` creado, con `DB_PASS` y `JWT_SECRET` propios.
+- [ ] `docker compose up -d --wait sqlserver` termina sin error.
+- [ ] `docker compose run --rm sql-init` crea el esquema.
+- [ ] `scripts\migrar.py` muestra las cuatro migraciones.
+- [ ] Dependencias de Python y Node instaladas.
+- [ ] `frontend/dist` existe.
+- [ ] `scripts\crear_dueno.py` creó el dueño.
+- [ ] La app abre en pantalla completa y permite iniciar sesión.
+- [ ] Se creó una categoría y un producto de prueba.
+- [ ] Se hizo una venta de prueba y se consultó el corte.
+- [ ] Se creó un respaldo y se copió fuera del equipo.
+
+Con esto la tienda puede empezar a capturar sus propios datos. El sistema no
+trae productos ni ventas de ejemplo: ese es el diseño, no un error.

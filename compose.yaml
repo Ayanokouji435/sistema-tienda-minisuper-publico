@@ -1,0 +1,66 @@
+# SQL Server para Mini Super.
+# La aplicación se ejecuta en Windows con desktop/main.py; este archivo solo
+# levanta la base de datos y aplica el esquema inicial una vez.
+#
+# Requisitos: Docker Desktop encendido y un archivo .env con DB_PASS.
+# Uso:
+#   docker compose up -d sqlserver
+#   docker compose run --rm sql-init
+
+name: minisuper
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sqlserver_local
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "Developer"
+      MSSQL_SA_PASSWORD: "${DB_PASS:?Copia .env.example a .env y define DB_PASS}"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqlserver_data:/var/opt/mssql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q 'SELECT 1' >/dev/null",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  # Servicio de una sola ejecución: crea la base y todo el esquema.
+  # No inserta productos, ventas, compras ni empleados.
+  sql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    profiles: ["init"]
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: "${DB_PASS:?Copia .env.example a .env y define DB_PASS}"
+    volumes:
+      - ./sql:/sql:ro
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - |
+        set -e
+        SQLCMD=/opt/mssql-tools18/bin/sqlcmd
+        "$$SQLCMD" -S sqlserver -U sa -P "$$MSSQL_SA_PASSWORD" -C -b -h -1 -W \
+          -Q "SET NOCOUNT ON; SELECT CASE WHEN DB_ID(N'Gestion_completa_2') IS NOT NULL THEN 1 ELSE 0 END" \
+          > /tmp/db_exists.txt
+        if grep -qx "1" /tmp/db_exists.txt; then
+          echo "La base Gestion_completa_2 ya existe; no se vuelve a crear."
+          exit 0
+        fi
+        echo "Creando esquema Gestion_completa_2..."
+        "$$SQLCMD" -S sqlserver -U sa -P "$$MSSQL_SA_PASSWORD" -C -b -i /sql/233.sql
+        echo "Esquema creado. Ahora aplica las migraciones con scripts/migrar.py."
+    restart: "no"
+
+volumes:
+  sqlserver_data:
