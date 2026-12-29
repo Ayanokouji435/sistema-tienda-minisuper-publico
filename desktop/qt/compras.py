@@ -2,15 +2,13 @@ from __future__ import annotations
 
 import logging
 import os
-import time
 from decimal import Decimal
 from typing import Any
 
-from PyQt5.QtCore import QDate, Qt, QTimer
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
-    QDateEdit,
     QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
@@ -26,26 +24,25 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from backend import sql_comun
 from backend import operaciones
-from backend.db import fetchall, sql_cursor
+from backend.db import sql_cursor
+from desktop.qt.catalogos.comun import opciones
 from backend.formatos import (
     format_compact_numeric,
     format_qty_value,
-    format_stock_value,
-    format_table_cell_value,
     is_granel_product,
     is_granel_unit,
-    pretty_cols,
     safe_int,
     ui_price_to_db,
 )
-from backend.historial import fetch_purchase_detail, fetch_purchase_history
+from backend.historial import fetch_purchase_detail
+from desktop.qt.carrito import VistaCarrito
 from desktop.qt.componentes import (
     SearchableComboBox,
     StatusBarLite,
     _clear_spinbox_display,
     _set_blank_numeric_input,
-    apply_low_stock_alert,
     build_submenu_header,
     enhance_table_visuals,
     selected_row_id,
@@ -59,13 +56,14 @@ from desktop.qt.dialogos import (
     show_warn,
 )
 from desktop.qt.estilos import PAGE_TITLE_STYLE, SECTION_TITLE_STYLE
-from desktop.qt.exportar import export_tables_to_excel, table_widget_to_rows
 
 logger = logging.getLogger(__name__)
 
 
-class PurchaseCreateView(QWidget):
+class PurchaseCreateView(VistaCarrito):
     """Vista para registrar compras, manejar carrito de captura y consultar historial."""
+
+    es_compra = True
 
     def __init__(
         self,
@@ -88,42 +86,7 @@ class PurchaseCreateView(QWidget):
 
         split = QSplitter(Qt.Vertical)
 
-        hist_wrap = QWidget()
-        hist_l = QVBoxLayout()
-        rowh = QHBoxLayout()
-        rowh.addWidget(QLabel("Historial"))
-        rowh.addWidget(QLabel("Desde:"))
-        self.date_from = QDateEdit()
-        self.date_from.setCalendarPopup(True)
-        self.date_from.setDisplayFormat("dd/MM/yyyy")
-        self.date_from.setDate(QDate.currentDate().addMonths(-1))
-        rowh.addWidget(self.date_from)
-        rowh.addWidget(QLabel("Hasta:"))
-        self.date_to = QDateEdit()
-        self.date_to.setCalendarPopup(True)
-        self.date_to.setDisplayFormat("dd/MM/yyyy")
-        self.date_to.setDate(QDate.currentDate())
-        rowh.addWidget(self.date_to)
-        rowh.addStretch()
-        self.btn_refresh_hist = QPushButton("Actualizar historial")
-        self.btn_refresh_hist.clicked.connect(self.refresh_history)
-        rowh.addWidget(self.btn_refresh_hist)
-        self.btn_export_hist = QPushButton("Exportar a Excel")
-        self.btn_export_hist.clicked.connect(self.export_excel)
-        rowh.addWidget(self.btn_export_hist)
-        hist_l.addLayout(rowh)
-
-        self.tbl_hist = QTableWidget()
-        enhance_table_visuals(self.tbl_hist)
-        self.tbl_hist.setAlternatingRowColors(True)
-        self.tbl_hist.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.tbl_hist.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.tbl_hist.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.tbl_hist.verticalHeader().setVisible(False)
-        self.tbl_hist.cellDoubleClicked.connect(self._show_purchase_detail_popup)
-        hist_l.addWidget(self.tbl_hist)
-        hist_wrap.setLayout(hist_l)
-        split.addWidget(hist_wrap)
+        split.addWidget(self._crear_historial())
 
         create_wrap = QWidget()
         create_l = QVBoxLayout()
@@ -177,13 +140,7 @@ class PurchaseCreateView(QWidget):
         self.search = QLineEdit()
         self.search.setPlaceholderText("nombre / código de barras / marca")
         self.search.setMinimumWidth(140)
-        self.search.textChanged.connect(self._filter_catalog)
-        self.search.returnPressed.connect(self._handle_product_lookup)
-        self._scanner_timer = QTimer(self)
-        self._scanner_timer.setSingleShot(True)
-        self._scanner_timer.timeout.connect(self._handle_scanner_auto_lookup)
-        self._scanner_last_processed = ("", 0.0)
-        self.search.textEdited.connect(self._schedule_scanner_lookup)
+        self._configurar_lector()
         top.addWidget(self.search, 3)
 
         top.addWidget(QLabel("Tipo unidad:"))
@@ -321,12 +278,7 @@ class PurchaseCreateView(QWidget):
         QTimer.singleShot(0, self._focus_scanner_input)
 
     def _focus_scanner_input(self):
-        """Deja listo el campo donde escribe el lector USB."""
-        try:
-            self.search.setFocus()
-            self.search.selectAll()
-        except RuntimeError:
-            pass
+        super()._focus_scanner_input()
         self._render_cart()
 
     def _set_qty_mode(self, unidad: str | None):
@@ -384,26 +336,6 @@ class PurchaseCreateView(QWidget):
         if self.status:
             self.status.info("Compras actualizado.")
 
-    def refresh_history(self):
-        try:
-            fecha_ini = self.date_from.date().toString("yyyy-MM-dd")
-            fecha_fin = self.date_to.date().toString("yyyy-MM-dd")
-            cols, rows = fetch_purchase_history(fecha_ini, fecha_fin)
-            self.tbl_hist._data = [{cols[i]: row[i] for i in range(len(cols))} for row in rows]
-            self.tbl_hist.setColumnCount(len(cols))
-            self.tbl_hist.setHorizontalHeaderLabels(pretty_cols(cols))
-            self.tbl_hist.setRowCount(len(rows))
-            for r, row in enumerate(rows):
-                row_map = {cols[i]: row[i] for i in range(len(cols))}
-                for c, val in enumerate(row):
-                    shown = format_table_cell_value(cols[c], val, row_map)
-                    self.tbl_hist.setItem(r, c, QTableWidgetItem(shown))
-            self.tbl_hist.resizeColumnsToContents()
-            self.tbl_hist.horizontalHeader().setStretchLastSection(True)
-        except Exception as e:
-            logger.exception("Error al cargar historial de compras")
-            show_error(self, "Error ❌", str(e))
-
     def _show_purchase_detail_popup(self, *_):
         id_compra = selected_row_id(self.tbl_hist, "_id_compra_real")
         if id_compra is None:
@@ -419,138 +351,13 @@ class PurchaseCreateView(QWidget):
             show_error(self, "Error ❌", str(e))
 
     def _load_providers(self):
-        _, rows = fetchall(
-            "SELECT id_proveedor, nombre FROM dbo.proveedor WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0 ORDER BY nombre;"
-        )
-        cur = self.cmb_prov.currentData()
+        items = opciones(sql_comun.PROVEEDORES, "— Selecciona proveedor —", obligatorio=True)
+        actual = self.cmb_prov.currentData()
         self.cmb_prov.clear()
-        self.cmb_prov.addItem("— Selecciona proveedor —", None)
-        idx_set = 0
-        for i, r in enumerate(rows, start=1):
-            self.cmb_prov.addItem(str(r[1]), int(r[0]))
-            if cur is not None and r[0] is not None and int(r[0]) == int(cur):
-                idx_set = i
-        if self.cmb_prov.count() > 0:
-            self.cmb_prov.setCurrentIndex(idx_set)
-
-    def _load_catalog(self):
-        costos = ", precio_compra, costo_promedio" if self.ver_costos else ""
-        cols, rows = fetchall(f"""
-            SELECT TOP 2000
-                id_producto, nombre, unidad_medida, codigo_barras, marca,
-                precio_venta, stock, activo{costos}
-            FROM dbo.producto
-            WHERE activo = 1 AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-            ORDER BY id_producto DESC;
-        """)
-        self._catalog_all = [{cols[i]: row[i] for i in range(len(cols))} for row in rows]
-        self._filter_catalog()
-
-    def _filter_catalog(self):
-        q = (self.search.text() or "").strip().lower()
-        out = []
-        for d in self._catalog_all:
-            blob = (
-                f"{d.get('nombre', '')} {d.get('codigo_barras', '')} {d.get('marca', '')}".lower()
-            )
-            if q == "" or q in blob:
-                out.append(d)
-        self._catalog_filtered = out
-        self._render_catalog()
-
-    def _find_product_by_barcode(self, barcode: str) -> dict[str, Any] | None:
-        code = str(barcode or "").strip()
-        if not code:
-            return None
-        for d in self._catalog_all:
-            if str(d.get("codigo_barras") or "").strip() == code:
-                return d
-        try:
-            costos = ", precio_compra, costo_promedio" if self.ver_costos else ""
-            cols, rows = fetchall(
-                f"""
-                SELECT TOP 1
-                    id_producto, nombre, unidad_medida, codigo_barras, marca,
-                    precio_venta, stock, activo{costos}
-                FROM dbo.producto
-                WHERE LTRIM(RTRIM(ISNULL(codigo_barras,'')))=?
-                  AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-                ORDER BY id_producto DESC;
-            """,
-                (code,),
-            )
-            if rows:
-                return {cols[i]: rows[0][i] for i in range(len(cols))}
-        except Exception:
-            logger.exception("No se pudo buscar producto por código de barras en compras")
-        return None
-
-    def _select_catalog_product(self, product: dict[str, Any]) -> bool:
-        pid = safe_int(product.get("id_producto"))
-        if not pid:
-            return False
-        self._catalog_filtered = [
-            d for d in self._catalog_all if safe_int(d.get("id_producto")) == pid
-        ]
-        if not self._catalog_filtered:
-            self._catalog_all.insert(0, product)
-            self._catalog_filtered = [product]
-        self._render_catalog()
-        if not self._catalog_filtered:
-            return False
-        self.tbl_catalog.selectRow(0)
-        self.tbl_catalog.setCurrentCell(0, 0)
-        self._sync_cost_from_selected()
-        self._focus_purchase_quantity()
-        return True
-
-    def _is_probable_barcode(self, text: str) -> bool:
-        value = str(text or "").strip()
-        compact = "".join(ch for ch in value if ch.isalnum())
-        return len(compact) >= 5 and compact.isalnum()
-
-    def _schedule_scanner_lookup(self, text: str):
-        """Programa selección automática del escáner aunque no envíe Enter."""
-        value = str(text or "").strip()
-        timer = getattr(self, "_scanner_timer", None)
-        if timer is None:
-            return
-        if not value or not self._is_probable_barcode(value):
-            timer.stop()
-            return
-        timer.start(180)
-
-    def _handle_scanner_auto_lookup(self):
-        query = (self.search.text() or "").strip()
-        if not query or not self._is_probable_barcode(query):
-            return
-        now = time.monotonic()
-        last_query, last_time = getattr(self, "_scanner_last_processed", ("", 0.0))
-        if query == last_query and (now - float(last_time or 0)) < 0.80:
-            return
-        product = self._find_product_by_barcode(query)
-        if not product:
-            return
-        self._scanner_last_processed = (query, now)
-        self._select_catalog_product(product)
-
-    def _handle_product_lookup(self):
-        """Selecciona por código de barras desde compras."""
-        query = (self.search.text() or "").strip()
-        if not query:
-            return
-        product = self._find_product_by_barcode(query)
-        if product:
-            self._scanner_last_processed = (query, time.monotonic())
-            self._select_catalog_product(product)
-            return
-        if self._is_probable_barcode(query):
-            show_warn(
-                self, "Producto no encontrado", "No encontré un producto con ese código de barras."
-            )
-            return
-        if len(self._catalog_filtered) == 1:
-            self._select_catalog_product(self._catalog_filtered[0])
+        for indice, (nombre, clave) in enumerate(items):
+            self.cmb_prov.addItem(nombre, clave)
+            if actual is not None and clave == int(actual):
+                self.cmb_prov.setCurrentIndex(indice)
 
     def _focus_purchase_quantity(self):
         """En compras, después del escaneo deja listo el campo de cantidad."""
@@ -564,53 +371,6 @@ class PurchaseCreateView(QWidget):
                 self.qty_int.selectAll()
         except Exception:
             logger.exception("No se pudo enfocar cantidad después del escaneo en compras")
-
-    def _render_catalog(self):
-        cols = [
-            "id_producto",
-            "nombre",
-            "unidad_medida",
-            "codigo_barras",
-            "marca",
-            "precio_compra",
-            "precio_venta",
-            "stock",
-            "activo",
-        ]
-        if not self.ver_costos:
-            cols.remove("precio_compra")
-        self.tbl_catalog._data = self._catalog_filtered
-        self.tbl_catalog.setColumnCount(len(cols))
-        self.tbl_catalog.setHorizontalHeaderLabels(pretty_cols(cols))
-        self.tbl_catalog.setRowCount(len(self._catalog_filtered))
-        for r, d in enumerate(self._catalog_filtered):
-            row_values = []
-            for c, col in enumerate(cols):
-                val = d.get(col)
-                if col == "nombre":
-                    unidad = d.get("unidad_medida") or "pieza"
-                    display = f"{val} ({'granel' if is_granel_unit(unidad) else unidad})"
-                elif col == "unidad_medida":
-                    display = "granel" if is_granel_unit(d.get("unidad_medida")) else val
-                elif col == "stock":
-                    display = format_stock_value(val, d.get("unidad_medida"))
-                else:
-                    display = format_table_cell_value(col, val, d)
-                row_values.append(val)
-                self.tbl_catalog.setItem(
-                    r, c, QTableWidgetItem("" if display is None else str(display))
-                )
-            apply_low_stock_alert(self.tbl_catalog, cols, r, row_values)
-        self.tbl_catalog.resizeColumnsToContents()
-        self.tbl_catalog.horizontalHeader().setStretchLastSection(True)
-
-    def _selected_catalog(self):
-        sel = self.tbl_catalog.selectionModel().selectedRows()
-        if not sel:
-            return None
-        idx = sel[0].row()
-        data = getattr(self.tbl_catalog, "_data", [])
-        return data[idx] if 0 <= idx < len(data) else None
 
     def _sync_cost_from_selected(self):
         d = self._selected_catalog()
@@ -666,27 +426,6 @@ class PurchaseCreateView(QWidget):
                 "tipo_unidad_compra": self.cmb_tipo_unidad.currentData() or "pieza",
             }
         self._render_cart()
-
-    def _selected_cart_pid(self):
-        sel = self.tbl_cart.selectionModel().selectedRows()
-        if not sel:
-            return None
-        r = sel[0].row()
-        data = getattr(self.tbl_cart, "_data", [])
-        return int(data[r]["id_producto"]) if 0 <= r < len(data) else None
-
-    def _remove_cart(self):
-        pid = self._selected_cart_pid()
-        if pid is not None:
-            self.cart.pop(pid, None)
-            self._render_cart()
-
-    def _clear_cart(self):
-        if not self.cart:
-            return
-        if confirm_action(self, "vaciar el carrito", "Se quitarán todos los productos capturados."):
-            self.cart = {}
-            self._render_cart()
 
     def _edit_cart_qty(self, row, _column):
         data = getattr(self.tbl_cart, "_data", [])
@@ -753,15 +492,6 @@ class PurchaseCreateView(QWidget):
         self.tbl_cart.resizeColumnsToContents()
         self.tbl_cart.horizontalHeader().setStretchLastSection(True)
         self.lbl_total.setText(f"Total: ${total:.2f}")
-
-    def export_excel(self):
-        """Exporta la información actual de `PurchaseCreateView` a un archivo Excel."""
-        if not autorizar(self, self.id_empleado, "puede_crear_compras") or not autorizar(
-            self, self.id_empleado, "puede_exportar_reportes"
-        ):
-            return
-        headers, rows = table_widget_to_rows(self.tbl_hist)
-        export_tables_to_excel(self, "compras", [("Historial compras", headers, rows, True)])
 
     def _save_purchase(self):
         """Guarda la compra actual y sus partidas, actualizando el inventario."""

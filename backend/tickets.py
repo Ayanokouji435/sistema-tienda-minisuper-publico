@@ -4,6 +4,7 @@ import base64
 from decimal import Decimal
 from html import escape
 
+from backend import sql_comun
 from backend.branding import leer_marca
 from backend.db import fetchone
 from backend.formatos import (
@@ -19,7 +20,8 @@ class VentaNoEncontrada(LookupError):
     pass
 
 
-def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "") -> str:
+def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "", *,
+                           resumen: list[str] | None = None) -> str:
     marca = leer_marca()
     row = fetchone(
         """
@@ -31,7 +33,12 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "")
             ISNULL(c.nombre,'Público general'),
             ISNULL(e.nombre, ?),
             v.pago_recibido,
-            v.cambio
+            v.cambio,
+            v.efectivo_mixto,
+            v.estado,
+            (SELECT SUM(efectivo+electronico+credito) FROM dbo.devolucion WHERE id_venta=v.id_venta),
+            (SELECT SUM(ganados) FROM dbo.puntos WHERE id_venta=v.id_venta),
+            (SELECT SUM(usados) FROM dbo.puntos WHERE id_venta=v.id_venta)
         FROM dbo.venta v
         LEFT JOIN dbo.cliente c ON c.id_cliente = v.id_cliente
         LEFT JOIN dbo.empleado e ON e.id_empleado = v.id_empleado
@@ -48,11 +55,43 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "")
     fecha_txt = fecha.strftime("%d/%m/%Y") if fecha else ""
     hora_txt = fecha.strftime("%H:%M:%S") if fecha else ""
     folio_txt = f"{int(id_venta):06d}" if str(id_venta).isdigit() else str(id_venta)
+    if resumen is not None:
+        resumen.extend([marca.titulo, f"Ticket #{folio_txt} · {fecha_txt} {hora_txt}"])
 
     total_header = safe_float(row[2])
     metodo = str(row[3] or "")
     metodo_label = metodo.replace("_", " ").strip().title() if metodo else "N/D"
+    comprobante = ""
+    if metodo == "CREDITO":
+        metodo_label = "Crédito · Fiado"
+        saldo = fetchone(sql_comun.SALDO_VENTA, (id_venta,))
+        comprobante = f'<tr><td class="label">Saldo actual</td><td class="value">${saldo[0]:.2f}</td></tr>'
+    ajuste = ""
+    if len(row) > 10 and row[10] is not None:
+        estado = "VENTA CANCELADA" if row[9] == "CANCELADA" else "DEVOLUCIÓN"
+        ajuste = f'<div class="badge">{estado} · Ajuste ${row[10]:.2f}</div>'
+    if metodo in ("TARJETA", "TRANSFERENCIA"):
+        if row[8]:
+            comprobante = (
+                f'<tr><td class="label">Efectivo</td><td class="value">${row[8]:.2f}</td></tr>'
+                f'<tr><td class="label">{metodo_label}</td><td class="value">${row[2]-row[8]:.2f}</td></tr>'
+            )
+            metodo_label = "Mixto"
+        registro = fetchone(
+            "IF OBJECT_ID(N'dbo.cobro_electronico', N'U') IS NOT NULL "
+            "SELECT referencia FROM dbo.cobro_electronico WHERE id_venta=?", (id_venta,),
+        )
+        if registro:
+            comprobante += (
+                '<tr><td class="label">Referencia</td>'
+                f'<td class="value" style="overflow-wrap:anywhere">{escape(str(registro[0]))}</td></tr>'
+            )
 
+    if len(row) > 12 and row[11] is not None:
+        comprobante += (
+            f'<tr><td class="label">Puntos ganados</td><td class="value">{row[11]}</td></tr>'
+            f'<tr><td class="label">Puntos canjeados</td><td class="value">{row[12]}</td></tr>'
+        )
     pago = f"${safe_float(row[6]):.2f}" if row[6] is not None else "N/D"
     cambio = f"${safe_float(row[7]):.2f}" if row[7] is not None else "N/D"
 
@@ -208,6 +247,7 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "")
 
         <div class="store">{escape(marca.titulo)}</div>
         <div class="badge">FOLIO #{folio_txt}</div>
+        {ajuste}
 
         <table width="100%" cellspacing="0" cellpadding="0" class="meta">
             <tr>
@@ -218,6 +258,7 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "")
                 <td class="label">Pago</td>
                 <td class="value">{escape(metodo_label)}</td>
             </tr>
+            {comprobante}
             <tr>
                 <td class="label">Recibido</td>
                 <td class="value">{pago}</td>
@@ -255,6 +296,8 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "")
         )
         detail_total += total_linea
         cantidad_txt = format_qty_value(cantidad, unidad)
+        if resumen is not None:
+            resumen.append(f"{cantidad_txt} · {r[idx_nombre] if idx_nombre is not None else 'Producto'} · ${total_linea:.2f}")
         precio_txt = f"${precio:.2f}/kg" if is_granel_unit(unidad) else f"${precio:.2f}"
 
         html += f"""
@@ -277,6 +320,12 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "")
             """
 
     total = round(detail_total, 2) if detail_total > 0 else round(total_header, 2)
+    if resumen is not None:
+        resumen.append(f"Total original ${total:.2f} MXN · {metodo_label}")
+        if ajuste:
+            resumen.append(f"{estado} · Ajuste ${row[10]:.2f} · Neto ${row[2]-row[10]:.2f}")
+        if metodo == "CREDITO":
+            resumen.append(f"Saldo pendiente ${saldo[0]:.2f}")
 
     html += f"""
         <div class="total-box">

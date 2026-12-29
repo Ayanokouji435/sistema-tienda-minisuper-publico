@@ -1,4 +1,8 @@
-import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { cantidadInventario as formatoCantidad, esGranelUnidad } from '../utils/cantidades'
+import { descargarArchivo } from '../api/descargas'
+import { Modal } from '../components/ui/Modal'
+import { hoy, isoLocal } from '../utils/fechas'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
@@ -22,7 +26,7 @@ import { DataTable } from '../components/ui/DataTable'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { AuthUser, CellValue, TableData } from '../types'
-import { descargarBlob, descargarCsv, numero } from '../utils/csv'
+import { descargarCsv, numero } from '../utils/csv'
 
 type Tab = 'productos' | 'movimientos' | 'ajustes' | 'consulta'
 
@@ -107,13 +111,6 @@ interface RespuestaAjuste {
   stock_final: number
 }
 
-function fechaISO(fecha: Date): string {
-  const anio = fecha.getFullYear()
-  const mes = String(fecha.getMonth() + 1).padStart(2, '0')
-  const dia = String(fecha.getDate()).padStart(2, '0')
-  return `${anio}-${mes}-${dia}`
-}
-
 const TAB_VALIDAS: Tab[] = ['productos', 'movimientos', 'ajustes', 'consulta']
 const STOCKS_URL = new Set(['LOW', 'OUT'])
 
@@ -135,66 +132,11 @@ function filtrosIniciales(stock: string = 'ALL'): Filtros {
   return {
     texto: '',
     stock: stockDesdeUrl(stock),
-    desde: fechaISO(haceUnMes),
-    hasta: fechaISO(hoy),
+    desde: isoLocal(haceUnMes),
+    hasta: isoLocal(hoy),
     tipo: '',
     referencia: '',
   }
-}
-
-function formatoCantidad(valor: number, unidad: string, granel: boolean): string {
-  const numero = Number(valor) || 0
-  if (granel || unidad.trim().toLowerCase() === 'granel') {
-    if (numero >= 1000 && numero % 1000 === 0) return `${numero / 1000} kg`
-    return `${Math.round(numero).toLocaleString('es-MX')} g`
-  }
-  return numero.toLocaleString('es-MX', { maximumFractionDigits: 2 })
-}
-
-interface ModalProps {
-  titulo: string
-  onCerrar: () => void
-  children: ReactNode
-}
-
-function Modal({ titulo, onCerrar, children }: ModalProps) {
-  const tituloId = useId()
-
-  useEffect(() => {
-    const alPresionar = (evento: KeyboardEvent) => {
-      if (evento.key === 'Escape') onCerrar()
-    }
-    window.addEventListener('keydown', alPresionar)
-    return () => window.removeEventListener('keydown', alPresionar)
-  }, [onCerrar])
-
-  return (
-    <div
-      className="fixed inset-0 z-50 grid place-items-center bg-ink-900/50 p-4 backdrop-blur-sm"
-      onClick={onCerrar}
-    >
-      <div
-        className="card flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={tituloId}
-        onClick={(evento) => evento.stopPropagation()}
-      >
-        <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <h2 id={tituloId} className="text-sm font-bold text-ink-900">{titulo}</h2>
-          <button
-            type="button"
-            className="rounded-lg p-1.5 hover:bg-slate-100"
-            onClick={onCerrar}
-            aria-label="Cerrar"
-          >
-            <X className="h-5 w-5 text-slate-500" />
-          </button>
-        </header>
-        <div className="scroll-thin min-h-0 overflow-y-auto">{children}</div>
-      </div>
-    </div>
-  )
 }
 
 /** Formato de celda según el tipo de columna. */
@@ -202,7 +144,7 @@ function formatearCelda(columna: string, valor: CellValue, unidad: string): stri
   if (valor === null || valor === undefined || valor === '') return ''
   const nombre = columna.trim().toLowerCase()
   if (nombre === 'stock' || nombre === 'cantidad') {
-    return formatoCantidad(Number(valor) || 0, unidad, unidad.trim().toLowerCase() === 'granel')
+    return formatoCantidad(valor, unidad)
   }
   if (nombre === 'precio_venta' || nombre === 'precio_compra') return numero(valor)
   if (typeof valor === 'boolean') return valor ? 'Sí' : 'No'
@@ -243,13 +185,7 @@ function TablaStock({ data }: { data: TableData }) {
               return (
                 <tr
                   key={filaIdx}
-                  style={
-                    agotado
-                      ? { backgroundColor: '#d13438', color: '#fff' }
-                      : bajo
-                        ? { backgroundColor: '#fbbc05', color: '#000' }
-                        : undefined
-                  }
+                  className={agotado ? 'fila-agotada' : bajo ? 'fila-stock-bajo' : undefined}
                   title={
                     agotado
                       ? 'Producto agotado'
@@ -296,7 +232,8 @@ export function InventarioPage() {
   const [errorAjuste, setErrorAjuste] = useState('')
   const [guardando, setGuardando] = useState(false)
   const [mensaje, setMensaje] = useState('')
-  const [exportando, setExportando] = useState(false)
+  const [exportando, setExportando] = useState<'xlsx' | 'csv' | null>(null)
+  const [errorExportacion, setErrorExportacion] = useState('')
 
   const consulta = useMemo(() => {
     const params = new URLSearchParams()
@@ -345,7 +282,7 @@ export function InventarioPage() {
           nombre: String(fila[iNombre] ?? ''),
           stock: Number(fila[iStock] ?? 0),
           unidad,
-          esGranel: Number(fila[iGranel] ?? 0) === 1 || unidad.trim().toLowerCase() === 'granel',
+          esGranel: Number(fila[iGranel] ?? 0) === 1 || esGranelUnidad(unidad),
         }
       })
       .filter((producto) => producto.id > 0 && producto.nombre)
@@ -429,21 +366,23 @@ export function InventarioPage() {
     reload()
   }
 
-  async function exportarExcel() {
-    setExportando(true)
+  async function exportar(formato: 'xlsx' | 'csv') {
+    setExportando(formato)
+    setErrorExportacion('')
     try {
-      const respuesta = await client.get<Blob>(
+      if (formato === 'csv') {
+        const respuesta = await client.get<TableData>(url, { params: { completo: true } })
+        descargarCsv(respuesta.data, `inventario_${tab}_${hoy()}`)
+        return
+      }
+      await descargarArchivo(
         `/api/inventario/exportar-xlsx?vista=${tab}${consulta ? `&${consulta}` : ''}`,
-        { responseType: 'blob' },
+        `inventario_${tab}_${hoy()}.xlsx`,
       )
-      descargarBlob(
-        new Blob([respuesta.data], {
-          type: (respuesta.headers['content-type'] as string) || 'application/octet-stream',
-        }),
-        `inventario_${tab}_${fechaISO(new Date())}.xlsx`,
-      )
+    } catch (err) {
+      setErrorExportacion(`No se pudo exportar el inventario. ${errorMessage(err)}`)
     } finally {
-      setExportando(false)
+      setExportando(null)
     }
   }
 
@@ -554,20 +493,21 @@ export function InventarioPage() {
               <button
                 type="button"
                 className="btn btn-ghost whitespace-nowrap"
-                disabled={exportando}
-                onClick={() => void exportarExcel()}
+                disabled={exportando !== null}
+                onClick={() => void exportar('xlsx')}
               >
                 <FileSpreadsheet className="h-4 w-4" />{' '}
-                {exportando ? 'Exportando…' : 'Exportar Excel'}
+                {exportando === 'xlsx' ? 'Exportando…' : 'Exportar Excel'}
               </button>
             )}
             {data && (
               <button
                 type="button"
                 className="btn btn-ghost whitespace-nowrap"
-                onClick={() => descargarCsv(data, `inventario_${tab}`)}
+                disabled={exportando !== null}
+                onClick={() => void exportar('csv')}
               >
-                <Download className="h-4 w-4" /> Exportar CSV
+                <Download className="h-4 w-4" /> {exportando === 'csv' ? 'Exportando…' : 'Exportar CSV'}
               </button>
             )}
           </div>
@@ -687,6 +627,7 @@ export function InventarioPage() {
           </button>
         </div>
 
+        {errorExportacion && <p role="alert" className="px-5 py-3 text-sm text-rose-700">{errorExportacion}</p>}
         {tab === 'productos' && data && (
           <div className="flex flex-wrap items-center gap-2 px-4 pt-3 text-xs sm:px-5" aria-live="polite">
             <span className="pill whitespace-nowrap bg-amber-50 text-amber-700">
@@ -732,7 +673,7 @@ export function InventarioPage() {
       </SectionCard>
 
       {modalAbierto && (
-        <Modal
+        <Modal ancho="max-w-xl" desenfocar
           titulo="Ajuste manual de inventario"
           onCerrar={() => {
             if (!guardando) setModalAbierto(false)

@@ -90,30 +90,44 @@ export function instalarFallbackLogo(root: ParentNode): void {
   })
 }
 
-/** Abre el ticket en una ventana aparte y dispara la impresión (papel de 80 mm). */
-async function abrirTicketEnVentana(idVenta: number): Promise<void> {
-  // Se abre antes del await para no perder la activación del usuario (bloqueo de pop-ups).
-  const ventana = window.open('', '_blank', 'width=420,height=900')
-  if (!ventana) {
-    throw new Error('Permite ventanas emergentes para imprimir el ticket.')
-  }
-  try {
-    const { data } = await client.get<{ html: string }>(`/api/ventas/${idVenta}/ticket`)
-    ventana.document.open()
-    ventana.document.write(
-      '<!doctype html><html><head><meta charset="utf-8"><title>Ticket de venta</title>' +
-        '<style>@page{size:80mm auto;margin:0}html,body{margin:0;padding:0;width:80mm;background:#fff}' +
-        'body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}</style></head><body></body></html>',
-    )
-    ventana.document.close()
-    ventana.document.body.innerHTML = sanitizarHtmlTicket(data?.html ?? '')
-    instalarFallbackLogo(ventana.document.body)
-    ventana.focus()
-    ventana.print()
-  } catch (error) {
-    ventana.close()
-    throw error
-  }
+/** WebView2 redirige las ventanas emergentes al navegador externo. Imprime solo el ticket. */
+async function imprimirEnVisor(idVenta: number): Promise<void> {
+  const { data } = await client.get<{ html: string }>(`/api/ventas/${idVenta}/ticket`)
+  const contenido = sanitizarHtmlTicket(data?.html ?? '')
+  if (!contenido.trim()) throw new Error('No se recibió el contenido del ticket.')
+  await new Promise<void>((resolve, reject) => {
+    const visor = document.createElement('iframe')
+    visor.title = 'Impresión del ticket #' + idVenta
+    visor.setAttribute('sandbox', 'allow-same-origin allow-modals')
+    visor.setAttribute('aria-hidden', 'true')
+    visor.style.cssText = 'position:fixed;left:-10000px;top:0;width:80mm;height:1px;border:0'
+    const fallo = () => {
+      window.clearTimeout(limite)
+      visor.remove()
+      reject(new Error('No se pudo abrir la impresión del ticket.'))
+    }
+    const limite = window.setTimeout(fallo, 15000)
+    visor.onerror = fallo
+    visor.onload = () => {
+      window.clearTimeout(limite)
+      const ventana = visor.contentWindow
+      if (!ventana || !visor.contentDocument?.body.textContent?.trim()) return fallo()
+      try {
+        instalarFallbackLogo(ventana.document)
+        const retirar = window.setTimeout(() => visor.remove(), 120000)
+        ventana.onafterprint = () => {
+          window.clearTimeout(retirar)
+          visor.remove()
+        }
+        ventana.print()
+        resolve()
+      } catch { fallo() }
+    }
+    visor.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><title>Ticket de venta</title>' +
+      '<style>@page{margin:0}html,body{margin:0;padding:0;width:80mm;background:#fff}</style>' +
+      '</head><body>' + contenido + '</body></html>'
+    document.body.appendChild(visor)
+  })
 }
 
 /**
@@ -127,7 +141,7 @@ export async function imprimirTicket(idVenta: number): Promise<void> {
   } catch {
     // Si el endpoint no responde, se mantiene el flujo de impresión anterior.
   }
-  await abrirTicketEnVentana(idVenta)
+  await imprimirEnVisor(idVenta)
 }
 
 interface ReceiptPrintProps {
@@ -150,7 +164,7 @@ export function TicketHistorial({ idVenta }: ReceiptPrintProps) {
 /** Ticket térmico de una venta: se obtiene del backend y se muestra listo para imprimir. */
 export function ReceiptPrint({ idVenta }: ReceiptPrintProps) {
   const url = Number.isFinite(idVenta) && idVenta > 0 ? `/api/ventas/${idVenta}/ticket` : null
-  const { data, error, loading, reload } = useApi<{ html: string }>(url)
+  const { data, error, loading, reload } = useApi<{ html: string; resumen: string }>(url)
   const [imprimiendo, setImprimiendo] = useState(false)
   const [aviso, setAviso] = useState('')
   const visor = useRef<HTMLIFrameElement>(null)
@@ -192,6 +206,25 @@ export function ReceiptPrint({ idVenta }: ReceiptPrintProps) {
         </button>
       </div>
       {aviso && <p className="no-print mb-3 text-xs text-slate-500">{aviso}</p>}
+      {data?.resumen && <details className="no-print mb-3 text-sm">
+        <summary className="cursor-pointer font-semibold">Compartir ticket</summary>
+        <textarea aria-label="Resumen para compartir" className="input my-2" rows={6} readOnly value={data.resumen} />
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn btn-ghost" onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(data.resumen)
+              setAviso('Resumen copiado.')
+            } catch { setAviso('Selecciona el contenido del resumen y cópialo manualmente.') }
+          }}>Copiar</button>
+          {encodeURIComponent(data.resumen).length < 1750 && <>
+            <a className="btn btn-ghost" target="_blank" rel="noopener noreferrer"
+              href={'https://wa.me/?text=' + encodeURIComponent(data.resumen)}>WhatsApp</a>
+            <a className="btn btn-ghost" target="_blank" rel="noopener noreferrer"
+              href={'mailto:?subject=Ticket%20' + idVenta + '&body=' + encodeURIComponent(data.resumen)}>Correo</a>
+          </>}
+        </div>
+        <p className="mt-2 text-xs">Revisa el resumen antes de abrir otra aplicación. Elige el destinatario y confirma allí el envío. Para tickets largos usa Copiar.</p>
+      </details>}
       <iframe
         ref={visor}
         title={`Ticket de venta #${idVenta}`}

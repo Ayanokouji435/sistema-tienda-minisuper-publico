@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partialmethod
 import logging
 from typing import Any
 
@@ -28,7 +29,7 @@ from desktop.qt.componentes import (
     fit_window_to_screen,
 )
 from desktop.qt.compras import PurchaseCreateView
-from desktop.qt.dialogos import autorizar, confirm_action, show_error
+from desktop.qt.dialogos import autorizar, cerrar_sesion, show_error
 from desktop.qt.estilos import DARK_TEXT, STYLE
 from desktop.qt.inventario import (
     EmployeeConsultView,
@@ -218,48 +219,27 @@ class EmpleadoPanel(QMainWindow):
         self.stack.setCurrentIndex(5)
         self.ajustes.refresh()
 
-    def show_promociones(self):
-        if not autorizar(self, self.id_empleado, "puede_gestionar_promociones"):
+    def _mostrar_catalogo(self, permiso, titulo, sql, *_):
+        if not autorizar(self, self.id_empleado, permiso):
             return
         try:
-            cols, rows = fetchall("""
-                SELECT id_promocion, nombre, tipo, valor, fecha_inicio, fecha_fin, activa
-                FROM dbo.promocion
-                WHERE ISNULL(eliminado,0)=0
-                ORDER BY nombre;
-            """)
-            self.table_view.set_data("🎁 Promociones", cols, rows)
+            cols, rows = fetchall(sql)
+            self.table_view.set_data(titulo, cols, rows)
             self.stack.setCurrentWidget(self.table_view)
             if self.status:
-                self.status.info("Promociones cargadas.")
-        except Exception as e:
+                self.status.info(f"{titulo.split(' ', 1)[1]} cargadas.")
+        except Exception as exc:
             logger.exception("No se pudo cargar el catálogo")
-            show_error(self, "Error ❌", str(e))
+            show_error(self, "Error ❌", str(exc))
 
-    def show_categorias(self):
-        if not autorizar(self, self.id_empleado, "puede_gestionar_categorias"):
-            return
-        try:
-            cols, rows = fetchall("""
-                SELECT id_categoria, nombre
-                FROM dbo.categoria
-                WHERE ISNULL(eliminado,0)=0
-                ORDER BY nombre;
-            """)
-            self.table_view.set_data("🗂 Categorías", cols, rows)
-            self.stack.setCurrentWidget(self.table_view)
-            if self.status:
-                self.status.info("Categorías cargadas.")
-        except Exception as e:
-            logger.exception("No se pudo cargar el catálogo")
-            show_error(self, "Error ❌", str(e))
+    show_promociones = partialmethod(
+        _mostrar_catalogo, "puede_gestionar_promociones", "🎁 Promociones",
+        "SELECT id_promocion, nombre, tipo, valor, fecha_inicio, fecha_fin, activa "
+        "FROM dbo.promocion WHERE ISNULL(eliminado,0)=0 ORDER BY nombre;",
+    )
+    show_categorias = partialmethod(
+        _mostrar_catalogo, "puede_gestionar_categorias", "🗂 Categorías",
+        "SELECT id_categoria, nombre FROM dbo.categoria WHERE ISNULL(eliminado,0)=0 ORDER BY nombre;",
+    )
 
-    def logout(self):
-        if not confirm_action(self, "cerrar sesión"):
-            return
-        logger.info("Cierre de sesión empleado ID=%s", self.id_empleado)
-        self.close()
-        from .acceso import LoginWindow
-
-        self.login_win = LoginWindow()
-        self.login_win.show()
+    logout = partialmethod(cerrar_sesion, "empleado")

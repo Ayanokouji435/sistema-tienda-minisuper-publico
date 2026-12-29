@@ -1,3 +1,4 @@
+import { useCierreModal } from './useCierreModal'
 import { useEffect, useId, useRef } from 'react'
 import { LogOut } from 'lucide-react'
 
@@ -23,24 +24,18 @@ export function ConfirmDialog({
   const mensajeId = useId()
   const cancelarRef = useRef<HTMLButtonElement>(null)
 
+  const cerrarFondo = useCierreModal(onCancelar, { abierto, superior: true })
+
   useEffect(() => {
-    if (!abierto) return
-    cancelarRef.current?.focus()
-    const alPresionar = (evento: KeyboardEvent) => {
-      if (evento.key === 'Escape') onCancelar()
-    }
-    document.addEventListener('keydown', alPresionar)
-    return () => document.removeEventListener('keydown', alPresionar)
-  }, [abierto, onCancelar])
+    if (abierto) cancelarRef.current?.focus()
+  }, [abierto])
 
   if (!abierto) return null
 
   return (
     <div
       className="confirma-fondo fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm"
-      onMouseDown={(evento) => {
-        if (evento.target === evento.currentTarget) onCancelar()
-      }}
+      onMouseDown={cerrarFondo}
     >
       <div
         role="alertdialog"

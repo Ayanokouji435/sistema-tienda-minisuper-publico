@@ -45,6 +45,8 @@ interface CarpetaResponse {
     comando: string
     horario: string
     frecuencia: string
+    externa: string
+    configurada: string
     dia: string
     hora: string
     bandera_cli: string
@@ -86,6 +88,17 @@ export function RespaldosPage() {
   const [impresoraSel, setImpresoraSel] = useState('')
   const [guardandoImpresora, setGuardandoImpresora] = useState(false)
   const [errorImpresora, setErrorImpresora] = useState('')
+  const [frecuencia, elegir] = useState('DAILY')
+  const [hora, programar] = useState('20:00')
+  const [externa, destino] = useState('')
+  useEffect(() => {
+    const tarea = carpeta.data?.tarea
+    if (tarea?.configurada === 'si') {
+      elegir(tarea.frecuencia)
+      programar(tarea.hora)
+      destino(tarea.externa)
+    }
+  }, [carpeta.data])
 
   useEffect(() => {
     if (impresora.data) setImpresoraSel(impresora.data.configurada || '')
@@ -105,7 +118,8 @@ export function RespaldosPage() {
     ) return
     if (
       accion === 'tarea' &&
-      !window.confirm('¿Instalar o actualizar el respaldo automático semanal (lunes 00:00)?')
+      !window.confirm('¿Programar el respaldo ' + (frecuencia === 'DAILY' ? 'cada día' : 'cada lunes') + ' a las ' + hora +
+        (externa.trim() ? ' con una segunda copia en ' + externa.trim() : ' solo en la carpeta local') + '?')
     ) return
 
     setOcupado(true)
@@ -116,7 +130,7 @@ export function RespaldosPage() {
       if (accion === 'crear') {
         respuesta = await client.post('/api/respaldos')
       } else if (accion === 'tarea') {
-        respuesta = await client.post('/api/respaldos/tarea-automatica')
+        respuesta = await client.post('/api/respaldos/tarea-automatica', { frecuencia, hora, externa })
       } else if (accion === 'abrir') {
         respuesta = await client.post('/api/respaldos/abrir-carpeta')
       } else {
@@ -125,8 +139,10 @@ export function RespaldosPage() {
           password,
         })
       }
-      setMensaje(JSON.stringify(respuesta.data))
-      if (accion === 'crear' || accion === 'abrir') {
+      setMensaje(accion === 'tarea' ? 'Respaldo programado. ' + respuesta.data.horario :
+        accion === 'crear' ? 'Respaldo creado en ' + respuesta.data.ruta :
+        accion === 'abrir' ? 'Carpeta abierta.' : 'Base de datos restaurada.')
+      if (accion === 'crear' || accion === 'abrir' || accion === 'tarea') {
         actualizar()
       }
       if (accion === 'restaurar') {
@@ -190,7 +206,7 @@ export function RespaldosPage() {
     <>
       <SectionCard
         titulo="Ubicación de los respaldos"
-        subtitulo="Carpeta local, base de datos y tarea semanal"
+        subtitulo="Carpeta local, base de datos y programación"
       >
         <div className="space-y-3 p-5 text-sm text-slate-600">
           <p className="break-all">
@@ -199,9 +215,9 @@ export function RespaldosPage() {
           <p>
             <span className="font-semibold">Base de datos:</span> {carpeta.data?.base_datos ?? '—'}
           </p>
-          {carpeta.data?.tarea && (
+          {carpeta.data?.tarea?.configurada === 'si' && (
             <p className="break-all">
-              <span className="font-semibold">Tarea:</span> {carpeta.data.tarea.nombre} ·{' '}
+              <span className="font-semibold">Última programación guardada · </span>
               {carpeta.data.tarea.horario}
             </p>
           )}
@@ -277,16 +293,28 @@ export function RespaldosPage() {
 
       <SectionCard titulo="Respaldo automático" subtitulo="Tarea programada de Windows">
         <div className="flex flex-wrap items-center gap-2 p-5">
+          <label><span className="label">Frecuencia</span>
+            <select className="input" value={frecuencia} onChange={e => elegir(e.target.value)}>
+              <option value="DAILY">Diario</option><option value="WEEKLY">Cada lunes</option>
+            </select>
+          </label>
+          <label><span className="label">Hora local</span>
+            <input className="input" type="time" value={hora} onChange={e => programar(e.target.value)} />
+          </label>
+          <label className="min-w-52 grow"><span className="label">Segunda copia en otra carpeta (opcional)</span>
+            <input className="input" placeholder="E:\Respaldos" value={externa} maxLength={240} onChange={e => destino(e.target.value)} />
+          </label>
           <button
             type="button"
             className="btn btn-primary whitespace-nowrap"
-            disabled={!esAdmin || ocupado}
+            disabled={!esAdmin || ocupado || !hora || !carpeta.data || !!carpeta.error}
             onClick={() => ejecutar('tarea')}
           >
             <CalendarClock className="h-4 w-4" /> Activar respaldo automático
           </button>
           <p className="text-sm text-slate-500">
-            Crea o actualiza una tarea semanal (lunes 00:00) que ejecuta el respaldo automático.
+            Deja el equipo encendido y la sesión de Windows abierta. Usa una carpeta existente en un disco de confianza.
+            Si falta el disco, se conserva la copia local y el historial muestra el error. Revisa periódicamente el espacio disponible.
           </p>
           {!esAdmin && <p className="text-xs text-slate-400">Solo el rol DUENO puede activar la tarea.</p>}
         </div>

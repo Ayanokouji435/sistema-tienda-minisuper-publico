@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
 
-from .. import db
+from .. import historial
 from ..auth import Administrador
 from ..errors import mensaje_bd_seguro
 from ..utils import table_payload
@@ -22,32 +22,6 @@ from ..utils import table_payload
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["clientes"])
-
-HISTORIAL_CLIENTE_SQL = """
-    SELECT
-        ROW_NUMBER() OVER (ORDER BY v.fecha DESC) AS N,
-        v.id_venta AS _id_venta_real,
-        CONVERT(VARCHAR(10), v.fecha, 23) AS fecha,
-        CONVERT(VARCHAR(8), v.fecha, 108) AS hora,
-        v.total,
-        ISNULL(v.metodo_pago, 'N/D') AS metodo_pago,
-        CASE
-            WHEN v.pago_recibido IS NOT NULL THEN v.pago_recibido
-            WHEN UPPER(ISNULL(v.metodo_pago,'')) = 'EFECTIVO' THEN NULL
-            ELSE v.total
-        END AS pago_recibido,
-        CASE
-            WHEN v.cambio IS NOT NULL THEN v.cambio
-            WHEN UPPER(ISNULL(v.metodo_pago,'')) = 'EFECTIVO' THEN NULL
-            ELSE 0
-        END AS cambio,
-        e.nombre AS empleado
-    FROM dbo.venta v
-    LEFT JOIN dbo.empleado e ON e.id_empleado = v.id_empleado
-    WHERE v.id_cliente = ?
-    ORDER BY v.fecha DESC;
-"""
-
 
 @router.get("/api/clientes/{id_cliente}/historial")
 def historial_cliente(
@@ -69,22 +43,8 @@ def historial_cliente(
             detail="La fecha 'hasta' no puede ser anterior a 'desde'.",
         )
 
-    sql = HISTORIAL_CLIENTE_SQL
-    params: list[Any] = [id_cliente]
-    filtros: list[str] = []
-    if desde is not None:
-        filtros.append("AND v.fecha >= ?")
-        params.append(desde.isoformat())
-    if hasta is not None:
-        filtros.append("AND v.fecha < DATEADD(day, 1, ?)")
-        params.append(hasta.isoformat())
-    if filtros:
-        sql = sql.replace(
-            "    ORDER BY v.fecha DESC;",
-            "    " + "\n    ".join(filtros) + "\n    ORDER BY v.fecha DESC;",
-        )
     try:
-        cols, rows = db.fetchall(sql, tuple(params))
+        cols, rows = historial.historial_cliente(id_cliente, desde, hasta)
     except Exception as exc:
         logger.exception("No se pudo consultar el historial del cliente")
         raise HTTPException(

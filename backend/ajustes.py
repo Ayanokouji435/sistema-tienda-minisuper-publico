@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from backend import sql_comun
 from backend.db import fetchone, sql_cursor
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,19 @@ def schema_seems_ready() -> bool:
                 OBJECT_ID('dbo.app_config','U') IS NOT NULL AND
                 COL_LENGTH('dbo.empleado','password_hash') IS NOT NULL AND
                 OBJECT_ID('dbo.v_movimientos_inventario','V') IS NOT NULL AND
+                OBJECT_ID('dbo.v_pagos_venta','V') IS NOT NULL AND
+                OBJECT_ID('dbo.v_turnos','V') IS NOT NULL AND
+                OBJECT_ID('dbo.carrito_suspendido','U') IS NOT NULL AND
+                OBJECT_ID('dbo.v_saldos_turno','V') IS NOT NULL AND
+                OBJECT_ID('dbo.lote_producto','U') IS NOT NULL AND
+                OBJECT_ID('dbo.v_costo_neto','V') IS NOT NULL AND
+                OBJECT_ID('dbo.autorizacion_precio','U') IS NOT NULL AND
+                OBJECT_ID('dbo.v_monedero','V') IS NOT NULL AND
+                OBJECT_ID('dbo.traspaso','U') IS NOT NULL AND
+                OBJECT_ID('dbo.reembolso_proveedor','U') IS NOT NULL AND
+                COL_LENGTH('dbo.orden_cobro','terminal_point') IS NOT NULL AND
+                OBJECT_ID('dbo.cfdi_venta','U') IS NOT NULL AND
+                OBJECT_ID('dbo.intento_caja','U') IS NOT NULL AND
                 OBJECT_ID('dbo.sp_crear_venta_json','P') IS NOT NULL AND
                 OBJECT_ID('dbo.sp_registrar_compra','P') IS NOT NULL
             THEN 1 ELSE 0 END;
@@ -40,15 +54,18 @@ def set_app_setting(key: str, value: str | None):
                     valor NVARCHAR(2000) NULL,
                     actualizado_en DATETIME2 NOT NULL CONSTRAINT DF_app_config_actualizado DEFAULT(SYSDATETIME())
                 );
-            IF EXISTS (SELECT 1 FROM dbo.app_config WHERE clave=?)
-                UPDATE dbo.app_config
-                   SET valor=?, actualizado_en=SYSDATETIME()
-                 WHERE clave=?;
-            ELSE
-                INSERT INTO dbo.app_config(clave, valor) VALUES(?, ?);
-        """,
-            (key, payload, key, key, payload),
+            """
         )
+        guardar_ajuste(cur, key, payload)
+
+
+def guardar_ajuste(cur, clave: str, valor: str | None) -> None:
+    """Escribe con el mismo cursor que la operación que modifica la configuración."""
+    cur.execute(
+        "UPDATE dbo.app_config WITH (UPDLOCK,SERIALIZABLE) SET valor=?,actualizado_en=SYSDATETIME() "
+        "WHERE clave=?; IF @@ROWCOUNT=0 INSERT dbo.app_config(clave,valor) VALUES(?,?)",
+        (valor, clave, clave, valor),
+    )
 
 
 GRANEL_MIGRATION_KEY = "granel_legacy_kg_to_gramos_v1"
@@ -57,7 +74,7 @@ GRANEL_MIGRATION_KEY = "granel_legacy_kg_to_gramos_v1"
 def get_app_setting(key: str, default: str | None = None) -> str | None:
     """Lee una configuración guardada desde app_config."""
     try:
-        row = fetchone("SELECT valor FROM dbo.app_config WHERE clave=?;", (key,))
+        row = fetchone(sql_comun.LEER_AJUSTE, (key,))
         return str(row[0]) if row and row[0] is not None else default
     except Exception:
         logger.exception("No se pudo leer el ajuste %s", key)

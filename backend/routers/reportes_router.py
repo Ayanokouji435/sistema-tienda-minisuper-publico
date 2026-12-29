@@ -7,9 +7,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, status
 
-from .. import fechas, formatos, historial, reportes
+from .. import fechas, formatos, reportes
 from ..auth import Administrador
-from ..utils import json_safe, table_payload
+from ..utils import json_safe
+from .filtros import fecha_iso, rango_fechas
 
 # Sin prefijo: así un único router (el que ya registra app.py) expone tanto
 # /api/reportes/* como /api/periodos.
@@ -26,36 +27,6 @@ PERIODOS = ("HOY", "SEMANA", "QUINCENA", "MES", "MES_ANTERIOR", "CUSTOM")
 PATRON_PERIODO = "^(HOY|SEMANA|QUINCENA|MES|MES_ANTERIOR|CUSTOM)$"
 
 
-def _fecha(valor: str, nombre: str) -> str:
-    texto = (valor or "").strip()
-    if not texto:
-        return ""
-    try:
-        return date.fromisoformat(texto).isoformat()
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{nombre} debe tener el formato YYYY-MM-DD.",
-        ) from exc
-
-
-def _rango(desde: str, hasta: str) -> tuple[str, str]:
-    inicio, fin = _fecha(desde, "desde"), _fecha(hasta, "hasta")
-    if inicio and fin and inicio > fin:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La fecha 'desde' no puede ser posterior a 'hasta'.",
-        )
-    return inicio, fin
-
-
-def _mx(valor: Any) -> str:
-    try:
-        return formatos.format_fecha_mx(valor)
-    except Exception:  # noqa: BLE001
-        return str(valor or "")
-
-
 def _resumen_textual(
     etiqueta: str,
     fecha_ini: str,
@@ -70,10 +41,10 @@ def _resumen_textual(
     return "\n".join(
         [
             "Resumen",
-            f"Periodo: {etiqueta} ({_mx(fecha_ini)} a {_mx(fecha_fin)})",
+            f"Periodo: {etiqueta} ({formatos.fecha_mx_segura(fecha_ini)} a {formatos.fecha_mx_segura(fecha_fin)})",
             "",
             "Ventas",
-            f"- Total vendido: ${float(ventas.get('total', 0) or 0):,.2f}",
+            f"- Ventas netas: ${float(ventas.get('total', 0) or 0):,.2f}",
             f"- Transacciones: {ventas.get('transacciones', 0)}",
             f"- Ticket promedio: ${float(ventas.get('ticket_promedio', 0) or 0):,.2f}",
             f"- Método de pago más usado: {ventas.get('metodo_pago', 'N/D')}",
@@ -105,7 +76,7 @@ def periodos(
     """Rango de fechas y etiqueta del legado para uno de los 6 periodos."""
     inicio_custom = fin_custom = None
     if tipo == "CUSTOM":
-        inicio, fin = _rango(desde, hasta)
+        inicio, fin = rango_fechas(desde, hasta)
         if not inicio or not fin:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -119,8 +90,8 @@ def periodos(
             "tipo": tipo,
             "desde": inicio.isoformat(),
             "hasta": fin.isoformat(),
-            "desde_mx": _mx(inicio),
-            "hasta_mx": _mx(fin),
+            "desde_mx": formatos.fecha_mx_segura(inicio),
+            "hasta_mx": formatos.fecha_mx_segura(fin),
             "etiqueta": etiqueta,
         }
     )
@@ -135,14 +106,14 @@ def comparativo(_user: Administrador, desde: str = "", hasta: str = "") -> dict[
         hasta = hasta or fin_periodo.isoformat()
     else:
         inicio_periodo, fin_periodo = (
-            date.fromisoformat(_fecha(desde, "desde")),
-            date.fromisoformat(_fecha(hasta, "hasta")),
+            date.fromisoformat(fecha_iso(desde, "desde")),
+            date.fromisoformat(fecha_iso(hasta, "hasta")),
         )
         _, _, etiqueta = fechas.get_period_dates(
             "CUSTOM", date.fromisoformat(desde), date.fromisoformat(hasta)
         )
 
-    inicio, fin = _rango(desde, hasta)
+    inicio, fin = rango_fechas(desde, hasta)
     anterior_inicio, anterior_fin = fechas.previous_period_range(
         date.fromisoformat(inicio), date.fromisoformat(fin)
     )
@@ -165,8 +136,8 @@ def comparativo(_user: Administrador, desde: str = "", hasta: str = "") -> dict[
         {
             "desde": inicio,
             "hasta": fin,
-            "desde_mx": _mx(inicio),
-            "hasta_mx": _mx(fin),
+            "desde_mx": formatos.fecha_mx_segura(inicio),
+            "hasta_mx": formatos.fecha_mx_segura(fin),
             "etiqueta": etiqueta,
             "anterior_desde": anterior_ini_s,
             "anterior_hasta": anterior_fin_s,
@@ -189,33 +160,5 @@ def resumen(
     desde: str = "2020-01-01",
     hasta: str = "2030-12-31",
 ) -> dict[str, Any]:
-    inicio, fin = _rango(desde, hasta)
+    inicio, fin = rango_fechas(desde, hasta)
     return json_safe(RESUMENES[tipo](inicio, fin))
-
-
-@router.get("/api/reportes/ventas")
-def historial_ventas(
-    _user: Administrador, desde: str = "2020-01-01", hasta: str = "2030-12-31"
-) -> dict[str, Any]:
-    cols, rows = historial.fetch_sales_history(desde, hasta)
-    return table_payload(cols, rows)
-
-
-@router.get("/api/reportes/compras")
-def historial_compras(
-    _user: Administrador, desde: str = "2020-01-01", hasta: str = "2030-12-31"
-) -> dict[str, Any]:
-    cols, rows = historial.fetch_purchase_history(desde, hasta)
-    return table_payload(cols, rows)
-
-
-@router.get("/api/reportes/ventas/{id_venta}/detalle")
-def detalle_venta(id_venta: int, _user: Administrador) -> dict[str, Any]:
-    cols, rows = historial.fetch_sale_detail(id_venta)
-    return table_payload(cols, rows)
-
-
-@router.get("/api/reportes/compras/{id_compra}/detalle")
-def detalle_compra(id_compra: int, _user: Administrador) -> dict[str, Any]:
-    cols, rows = historial.fetch_purchase_detail(id_compra)
-    return table_payload(cols, rows)

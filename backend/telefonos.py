@@ -21,29 +21,26 @@ def telefono_duplicado_global(
     if tel == "":
         return False
 
-    row = fetchone(
-        """
-        SELECT TOP 1 1
-        FROM dbo.cliente
-        WHERE telefono=?
-          AND ISNULL(id_estatus,1)=1
-          AND ISNULL(eliminado,0)=0
-          AND (? IS NULL OR id_cliente<>?)
-        """,
-        (tel, excluir_cliente, excluir_cliente),
-    )
-    if row:
-        return True
+    for tipo, actual in (("cliente", excluir_cliente), ("proveedor", excluir_proveedor)):
+        if fetchone(
+            f"""
+            SELECT TOP 1 1 FROM dbo.{tipo}
+            WHERE telefono=? AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
+              AND (? IS NULL OR id_{tipo}<>?)
+            """,
+            (tel, actual, actual),
+        ):
+            return True
+    return False
 
-    row = fetchone(
-        """
-        SELECT TOP 1 1
-        FROM dbo.proveedor
-        WHERE telefono=?
-          AND ISNULL(id_estatus,1)=1
-          AND ISNULL(eliminado,0)=0
-          AND (? IS NULL OR id_proveedor<>?)
-        """,
-        (tel, excluir_proveedor, excluir_proveedor),
-    )
-    return row is not None
+
+def validar_contacto(tel: str, tipo: str, registro_id: int | None = None) -> None:
+    """La edición puede conservar el número propio, pero no el de otro contacto."""
+    if not telefono_valido(tel):
+        raise ValueError("El teléfono no es válido. Debe tener exactamente 10 dígitos.")
+    if telefono_duplicado_global(tel, **{f"excluir_{tipo}": registro_id}):
+        raise TelefonoDuplicado("El teléfono ya está registrado en el sistema.")
+
+
+class TelefonoDuplicado(ValueError):
+    """Número de teléfono utilizado por otro cliente o proveedor."""

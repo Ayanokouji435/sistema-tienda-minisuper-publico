@@ -1,4 +1,5 @@
-import axios from 'axios'
+import { Opciones } from '../components/ui/Opciones'
+import { ExportarReporte } from '../components/ui/ExportarReporte'
 import { useState } from 'react'
 import {
   Bar,
@@ -11,7 +12,6 @@ import {
   YAxis,
 } from 'recharts'
 import { Download, FileSpreadsheet, FileText, Printer, RefreshCw, X } from 'lucide-react'
-import client, { errorMessage } from '../api/client'
 import { useApi } from '../api/useApi'
 import { DataTable } from '../components/ui/DataTable'
 import { TicketHistorial } from '../components/ReceiptPrint'
@@ -20,7 +20,7 @@ import { KpiCard } from '../components/ui/KpiCard'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { CellValue, TableData } from '../types'
-import { descargarBlob, dinero, numero } from '../utils/csv'
+import { dinero, numero } from '../utils/csv'
 
 type ClavePeriodo = 'HOY' | 'SEMANA' | 'QUINCENA' | 'MES' | 'MES_ANTERIOR' | 'CUSTOM'
 
@@ -84,33 +84,11 @@ function aTabla(columnas: string[], filas: CellValue[][]): TableData {
 /** Variación con signo y dos decimales. */
 const porcentaje = (valor: number) => `${valor >= 0 ? '+' : ''}${valor.toFixed(2)}%`
 
-/** Fecha local (no UTC) en dd-mm-yyyy para el nombre del archivo descargado. */
-function fechaArchivo(): string {
-  const ahora = new Date()
-  const dia = String(ahora.getDate()).padStart(2, '0')
-  const mes = String(ahora.getMonth() + 1).padStart(2, '0')
-  return `${dia}-${mes}-${ahora.getFullYear()}`
-}
-
-/** Con responseType='blob' el detail de FastAPI llega como blob: se decodifica. */
-async function mensajeError(err: unknown): Promise<string> {
-  if (axios.isAxiosError(err) && err.response?.data instanceof Blob) {
-    const texto = await err.response.data.text()
-    try {
-      const cuerpo = JSON.parse(texto) as { detail?: unknown }
-      if (typeof cuerpo.detail === 'string') return cuerpo.detail
-    } catch { /* no era JSON: se usa el texto plano */ }
-    return texto || errorMessage(err)
-  }
-  return errorMessage(err)
-}
-
 export function ReportesPage() {
   const [periodo, setPeriodo] = useState<ClavePeriodo>('MES')
   const [desde, setDesde] = useState(haceDias(30))
   const [hasta, setHasta] = useState(hoy())
   const [detalle, setDetalle] = useState<number | null>(null)
-  const [exportando, setExportando] = useState<'xlsx' | 'pdf' | null>(null)
   const [aviso, setAviso] = useState('')
 
   const filtros = new URLSearchParams({ tipo: periodo, desde, hasta })
@@ -142,25 +120,6 @@ export function ReportesPage() {
   ]
   const sinDatos = datos.ventas.total === 0 && datos.compras.total === 0
 
-  const exportar = async (formato: 'xlsx' | 'pdf') => {
-    setAviso('')
-    setExportando(formato)
-    try {
-      const respuesta = await client.get<Blob>(
-        `/api/exportes/reporte?desde=${datos.desde}&hasta=${datos.hasta}&formato=${formato}`,
-        { responseType: 'blob' },
-      )
-      descargarBlob(
-        new Blob([respuesta.data], { type: respuesta.headers['content-type'] as string || 'application/octet-stream' }),
-        `reporte_${fechaArchivo()}.${formato}`,
-      )
-    } catch (err: unknown) {
-      setAviso(await mensajeError(err))
-    } finally {
-      setExportando(null)
-    }
-  }
-
   return (
     <>
       <SectionCard
@@ -171,12 +130,7 @@ export function ReportesPage() {
             <button type="button" className="btn btn-ghost min-w-0 !px-3 !py-1.5 !text-xs" onClick={() => { rango.reload(); comparativo.reload(); historial.reload() }}>
               <RefreshCw className="h-4 w-4 shrink-0" /> <span className="truncate">Generar</span>
             </button>
-            <button type="button" className="btn btn-ghost min-w-0 !px-3 !py-1.5 !text-xs" disabled={exportando !== null} onClick={() => void exportar('xlsx')}>
-              <FileSpreadsheet className="h-4 w-4 shrink-0" /> <span className="truncate">{exportando === 'xlsx' ? 'Exportando…' : 'Exportar Excel'}</span>
-            </button>
-            <button type="button" className="btn btn-ghost min-w-0 !px-3 !py-1.5 !text-xs" disabled={exportando !== null} onClick={() => void exportar('pdf')}>
-              <FileText className="h-4 w-4 shrink-0" /> <span className="truncate">{exportando === 'pdf' ? 'Exportando…' : 'Exportar PDF'}</span>
-            </button>
+            <ExportarReporte tipo="reporte" desde={datos.desde} hasta={datos.hasta} avisar={setAviso} />
           </div>
         }
       >
@@ -189,7 +143,7 @@ export function ReportesPage() {
               value={periodo}
               onChange={(event) => setPeriodo(event.target.value as ClavePeriodo)}
             >
-              {PERIODOS.map((opcion) => <option key={opcion.valor} value={opcion.valor}>{opcion.texto}</option>)}
+              <Opciones lista={PERIODOS} />
             </select>
           </div>
           <div>
@@ -220,7 +174,7 @@ export function ReportesPage() {
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
-          titulo="Total vendido"
+          titulo="Ventas netas"
           valor={dinero(datos.ventas.total)}
           icono={FileText}
           tono="brand"
@@ -277,7 +231,7 @@ export function ReportesPage() {
       </SectionCard>
 
       <div className="grid gap-5 xl:grid-cols-2">
-        <SectionCard titulo="Top ventas del periodo" subtitulo="Productos más vendidos">
+        <SectionCard titulo="Top ventas del periodo" subtitulo="10 productos con mayor importe vendido">
           <DataTable data={aTabla(datos.ventas.top_cols, datos.ventas.top_rows)} pageSize={6} />
         </SectionCard>
         <SectionCard titulo="Productos con stock bajo" subtitulo="Reposición recomendada">

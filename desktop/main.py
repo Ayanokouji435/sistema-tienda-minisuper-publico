@@ -6,7 +6,7 @@ libre y abre la interfaz React dentro de una ventana nativa (WebView2).
 Uso:
     .venv\\Scripts\\python.exe desktop\\main.py
     .venv\\Scripts\\python.exe desktop\\main.py --no-window   # solo servidor, para pruebas
-    .venv\\Scripts\\python.exe desktop\\main.py --backup-auto # respaldo semanal (tarea de Windows)
+    .venv\\Scripts\\python.exe desktop\\main.py --backup-auto # respaldo programado de Windows
 
 """
 
@@ -103,10 +103,15 @@ def asegurar_base_de_datos() -> None:
         estado = setup_runtime.docker(["inspect", "-f", "{{.State.Running}}", contenedor], 30)
         if estado.returncode == 0 and estado.stdout.strip() == "true":
             log(f"[BD] {contenedor} ya está en ejecución.")
-            return
-        log(f"[BD] Iniciando contenedor {contenedor}…")
-        if setup_runtime.docker(["start", contenedor], 60).returncode:
-            raise RuntimeError("El contenedor de SQL Server no pudo iniciarse.")
+        else:
+            log(f"[BD] Iniciando contenedor {contenedor}…")
+            if setup_runtime.docker(["start", contenedor], 60).returncode:
+                raise RuntimeError("El contenedor de SQL Server no pudo iniciarse.")
+        if INSTALADO:
+            # Docker puede devolver el control antes de que SQL recupere la tienda.
+            from backend import db
+
+            db.wait_for_db(40, 3)
     except Exception as exc:
         if INSTALADO:
             raise
@@ -158,17 +163,50 @@ def ejecutar_backup_auto() -> int:
         return 1
 
 
+def comprobar_servicio(puerto: int) -> None:
+    """Comprueba el servicio local, SQL Server y los recursos del paquete."""
+    import json
+    import re
+    from http.client import HTTPConnection
+
+    def leer(ruta: str) -> bytes:
+        conexion = HTTPConnection("127.0.0.1", puerto, timeout=15)
+        try:
+            conexion.request("GET", ruta)
+            respuesta = conexion.getresponse()
+            contenido = respuesta.read()
+            if respuesta.status != 200 or not contenido:
+                raise RuntimeError(f"No se pudo cargar {ruta} ({respuesta.status}).")
+            return contenido
+        finally:
+            conexion.close()
+
+    estado = json.loads(leer("/api/salud"))
+    if not all(estado.get(k) for k in ("inicializado", "db_lista", "esquema_listo")):
+        raise RuntimeError("El esquema de MiniSuper no está listo.")
+    if json.loads(leer("/api/salud/db")).get("status") != "ok":
+        raise RuntimeError("SQL Server no responde.")
+    recursos = re.findall(r'"/assets/([\w.-]+\.(?:js|css))"', leer("/").decode("utf-8"))
+    if {r.rsplit(".", 1)[1] for r in recursos} != {"js", "css"}:
+        raise RuntimeError("Faltan recursos en la interfaz.")
+    for recurso in recursos:
+        if leer("/assets/" + recurso).lstrip().startswith(b"<"):
+            raise RuntimeError(f"Recurso incorrecto en la interfaz: {recurso}.")
+    log(f"Comprobación correcta. SQL Server, esquema, API e interfaz ({len(recursos)} recursos).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Sistema Tienda MiniSuper - aplicación de escritorio"
     )
     parser.add_argument("--no-window", action="store_true", help="No abrir la ventana (pruebas)")
     parser.add_argument("--configurar", action="store_true", help="Preparar la instalación y salir")
+    parser.add_argument("--comprobar", action="store_true", help="Verificar el servicio, SQL y la interfaz y salir")
     parser.add_argument("--port", type=int, default=0, help="Puerto fijo (0 = automático)")
     parser.add_argument(
         "--backup-auto",
         action="store_true",
-        help="Ejecutar el respaldo automático semanal sin abrir la interfaz",
+        help="Ejecutar el respaldo automático sin abrir la interfaz",
     )
     parser.add_argument("--respaldo-automatico", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -177,12 +215,16 @@ def main() -> None:
 
     configurar_logging()
     # Cargar el entorno antes de que backend.config lea los datos de conexión.
+    respaldo = args.backup_auto or args.respaldo_automatico
     if INSTALADO:
         setup_runtime.cargar_configuracion()
+        if (respaldo or args.comprobar) and not setup_runtime.READY.exists():
+            raise RuntimeError("Primero configura la instalación de MiniSuper.")
     else:
         _cargar_env_externo()
 
-    if args.backup_auto or args.respaldo_automatico:
+    if respaldo:
+        asegurar_base_de_datos()
         raise SystemExit(ejecutar_backup_auto())
 
     if INSTALADO:
@@ -191,15 +233,25 @@ def main() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MiniSuper.Desktop")
         mutex = setup_runtime.instancia_unica()
         if mutex is None:
+            if args.comprobar or args.configurar:
+                raise RuntimeError("Cierra la caja antes de ejecutar la comprobación.")
             return
         if not setup_runtime.READY.exists() and not setup_runtime.configurar_con_ventana(COMPOSE):
+            if args.configurar:
+                raise SystemExit(2)
             return
 
-    if args.configurar:
+    if args.configurar and not INSTALADO:
         return
 
     log("Sistema Tienda MiniSuper · iniciando aplicación de escritorio…")
     asegurar_base_de_datos()
+
+    if INSTALADO:
+        from scripts import migrar
+
+        if migrar.aplicar(os.environ["DB_NAME"]):
+            raise RuntimeError("No se pudo actualizar la base de datos de la tienda.")
 
     puerto = args.port or _puerto_libre()
 
@@ -219,7 +271,10 @@ def main() -> None:
     )
 
     with servidor_local(servidor):
-        ejecutar_interfaz(puerto, args.no_window)
+        if args.comprobar or args.configurar:
+            comprobar_servicio(puerto)
+        else:
+            ejecutar_interfaz(puerto, args.no_window)
     if actualizador := getattr(app.state, "actualizador", None):
         actualizador.finalizar()
 
@@ -239,6 +294,7 @@ def ejecutar_interfaz(puerto: int, sin_ventana: bool) -> None:
     import webview
 
     from backend.branding import leer_marca
+    from desktop import pantalla_cliente
 
     # WebView2 cancela los CSV, PDF y Excel antes de abrir «Guardar como» si se omite.
     webview.settings["ALLOW_DOWNLOADS"] = True
@@ -257,6 +313,7 @@ def ejecutar_interfaz(puerto: int, sin_ventana: bool) -> None:
         fullscreen=True,
         background_color="#0f172a",
     )
+    pantalla_cliente.conectar(ventana)
     if INSTALADO:
         from backend.app import app
         from desktop.actualizaciones import Actualizador
@@ -276,6 +333,8 @@ if __name__ == "__main__":
         if not INSTALADO:
             raise
         LOGGER.exception("Error al iniciar Sistema Tienda MiniSuper")
+        if any(arg in sys.argv for arg in ("--comprobar", "--configurar", "--backup-auto", "--respaldo-automatico")):
+            raise SystemExit(1) from None
         import ctypes
 
         ctypes.windll.user32.MessageBoxW(

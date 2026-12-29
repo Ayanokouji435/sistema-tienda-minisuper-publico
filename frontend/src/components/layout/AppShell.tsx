@@ -4,7 +4,9 @@ import {
   AlertTriangle,
   BarChart3,
   CalendarDays,
+  Clock3,
   ClipboardList,
+  CreditCard,
   DatabaseBackup,
   LayoutDashboard,
   LogOut,
@@ -47,6 +49,8 @@ const NAV: { titulo: string; items: NavItem[] }[] = [
     items: [
       { to: '/', label: 'Panel principal', icon: LayoutDashboard },
       { to: '/reportes', label: 'Reportes', icon: BarChart3, adminOnly: true },
+      { to: '/finanzas', label: 'Finanzas', icon: Wallet, adminOnly: true },
+      { to: '/sucursales', label: 'Sucursales', icon: Truck, adminOnly: true },
       { to: '/corte', label: 'Corte de caja', icon: Wallet, adminOnly: true },
     ],
   },
@@ -54,8 +58,10 @@ const NAV: { titulo: string; items: NavItem[] }[] = [
     titulo: 'Operación',
     items: [
       { to: '/ventas', label: 'Ventas', icon: ShoppingCart, permisos: ['puede_crear_ventas', 'puede_ver_ventas'] },
+      { to: '/turnos', label: 'Turnos de caja', icon: Clock3, permisos: ['puede_crear_ventas'] },
       { to: '/compras', label: 'Compras', icon: Truck, permisos: ['puede_crear_compras'] },
       { to: '/inventario?tab=productos', label: 'Inventario', icon: Package, permisos: ['puede_ver_stock'], tab: 'productos' },
+      { to: '/abasto', label: 'Lotes y reposición', icon: CalendarDays, permisos: ['puede_ver_stock'] },
       {
         to: '/inventario?tab=ajustes',
         label: 'Ajuste de inventario',
@@ -77,6 +83,7 @@ const NAV: { titulo: string; items: NavItem[] }[] = [
       { to: '/catalogos?tab=proveedores', label: 'Proveedores', icon: Truck, adminOnly: true, tab: 'proveedores' },
       { to: '/respaldos', label: 'Respaldos BD', icon: DatabaseBackup, adminOnly: true },
       { to: '/identidad', label: 'Identidad de la tienda', icon: Paintbrush, adminOnly: true },
+      { to: '/cobros', label: 'Métodos de pago', icon: CreditCard, adminOnly: true },
     ],
   },
 ]
@@ -110,12 +117,17 @@ const TITULOS: Record<string, string> = {
   '/': 'Panel principal',
   '/reportes': 'Reportes',
   '/corte': 'Corte de caja',
+  '/turnos': 'Turnos de caja',
+  '/finanzas': 'Finanzas',
+  '/sucursales': 'Sucursales',
+  '/abasto': 'Lotes y reposición',
   '/ventas': 'Ventas',
   '/compras': 'Compras',
   '/inventario': 'Inventario',
   '/catalogos': 'Catálogos',
   '/respaldos': 'Respaldos de base de datos',
   '/identidad': 'Identidad de la tienda',
+  '/cobros': 'Métodos de pago',
 }
 
 export function AppShell() {

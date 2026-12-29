@@ -191,7 +191,17 @@ class SimpleBarChart(QWidget):
                 )
 
 
-class DashboardMetricCard(QFrame):
+class _Tarjeta(QFrame):
+    radio = 16
+
+    def _apply_style(self):
+        self.setStyleSheet(
+            f"QFrame#{self.objectName()} {{background:{self._bg};"
+            f"border:1px solid {self._border};border-radius:{self.radio}px;}}"
+        )
+
+
+class DashboardMetricCard(_Tarjeta):
     """Tarjeta visual de indicador para el dashboard principal."""
 
     def __init__(self, icon: str, parent=None):
@@ -231,15 +241,6 @@ class DashboardMetricCard(QFrame):
         lay.addWidget(self.lbl_subtext)
         self._apply_style()
 
-    def _apply_style(self):
-        self.setStyleSheet(
-            f"QFrame#dashboardMetricCard {{"
-            f"background:{self._bg};"
-            f"border:1px solid {self._border};"
-            f"border-radius:16px;"
-            f"}}"
-        )
-
     def set_click_handler(self, handler):
         self._click_handler = handler
         self.setCursor(Qt.PointingHandCursor if callable(handler) else Qt.ArrowCursor)
@@ -261,8 +262,10 @@ class DashboardMetricCard(QFrame):
         super().mousePressEvent(event)
 
 
-class ReportSummaryCard(QFrame):
+class ReportSummaryCard(_Tarjeta):
     """Tarjeta visual para mostrar métricas resumidas dentro de reportes."""
+
+    radio = 14
 
     def __init__(self, title: str, parent=None):
         super().__init__(parent)
@@ -300,15 +303,6 @@ class ReportSummaryCard(QFrame):
         lay.addWidget(self.lbl_footer)
         lay.addStretch()
         self._apply_style()
-
-    def _apply_style(self):
-        self.setStyleSheet(
-            f"QFrame#reportSummaryCard {{"
-            f"background:{self._bg};"
-            f"border:1px solid {self._border};"
-            f"border-radius:14px;"
-            f"}}"
-        )
 
     def set_content(
         self,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
@@ -16,19 +15,15 @@ from backend.db import (
 )
 from backend.permisos import CAMPOS
 from backend.seguridad import validar_password_nueva
+from .comun import abrir_formulario
 from desktop.qt.dialogos import (
     autorizar,
-    friendly_db_error_message,
-    show_error,
     show_warn,
 )
 from desktop.qt.estilos import DARK_BORDER, DARK_FIELD
 
 if TYPE_CHECKING:
     from desktop.qt.admin import AdminPanel
-
-
-logger = logging.getLogger(__name__)
 
 
 def empleado(panel: AdminPanel, mode: str):
@@ -187,16 +182,8 @@ def empleado(panel: AdminPanel, mode: str):
                 panel.menu_action("Ver Empleados")
             except HTTPException as exc:
                 show_warn(panel, "Contraseña inválida", exc.detail)
-            except Exception as e:
-                logger.exception("Error al guardar en empleados")
-                msg = friendly_db_error_message(e)
-                if msg:
-                    show_warn(panel, "Operación no permitida", msg)
-                else:
-                    show_error(panel, "Error ❌", str(e))
 
-        panel.form_view.set_handlers(on_save, lambda: panel.stack.setCurrentIndex(0))
-        panel.stack.setCurrentWidget(panel.form_view)
+        abrir_formulario(panel, on_save)
         return
 
     record = panel._pick_record_from_query(
@@ -291,13 +278,5 @@ def empleado(panel: AdminPanel, mode: str):
             panel.menu_action("Ver Empleados")
         except HTTPException as exc:
             show_warn(panel, "Contraseña inválida", exc.detail)
-        except Exception as e:
-            logger.exception("Error al guardar en empleados")
-            msg = friendly_db_error_message(e)
-            if msg:
-                show_warn(panel, "Operación no permitida", msg)
-            else:
-                show_error(panel, "Error ❌", str(e))
 
-    panel.form_view.set_handlers(on_save, lambda: panel.stack.setCurrentIndex(0))
-    panel.stack.setCurrentWidget(panel.form_view)
+    abrir_formulario(panel, on_save)

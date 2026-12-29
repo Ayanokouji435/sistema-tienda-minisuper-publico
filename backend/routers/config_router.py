@@ -23,7 +23,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import ajustes
+from .. import ajustes, cobros, db, pasarelas, point
 from ..auth import Administrador
 from ..branding import (
     MAX_LOGO_BYTES,
@@ -116,6 +116,41 @@ def _validar_clave(clave: str) -> str:
             detail="Clave de configuración no válida (se permiten letras, números y '_', máx. 100).",
         )
     return texto
+
+
+@router.put("/cobros/ajustes")
+def guardar_cobros(request: cobros.Configuracion, _user: Administrador, response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return cobros.para_caja(cobros.guardar(request))
+
+
+@router.post("/cobros/comprobar")
+def comprobar_cobros(proveedor: Literal["MERCADO_PAGO", "CLIP"], _user: Administrador) -> dict[str, str]:
+    """Prueba de lectura sin generar enlaces, modificar órdenes ni mostrar datos privados."""
+    with db.sql_cursor() as cur:
+        configuracion = cobros.leer(cur)
+        metodos = [m for m in pasarelas.TIPOS if configuracion.proveedor(m) == proveedor]
+        if not metodos:
+            raise HTTPException(409, "Guarda primero la configuración automática del proveedor.")
+        acceso = pasarelas.acceso(cur, proveedor)
+        if proveedor == pasarelas.CLIP:
+            solicitud = cur.execute(
+                "SELECT TOP 1 solicitud FROM dbo.orden_cobro WHERE proveedor='CLIP' ORDER BY creada DESC"
+            ).fetchval()
+    if proveedor == pasarelas.MP:
+        if configuracion.tarjeta == "POINT":
+            point.validar_terminal(acceso, configuracion.terminal)
+            if configuracion.spei_automatico:
+                pasarelas.medios_mercado_pago(acceso, ["TRANSFERENCIA"])
+            return {"mensaje": "Terminal Point vinculada y en modo PDV." + (" Transferencia disponible." if configuracion.spei_automatico else "")}
+        pasarelas.medios_mercado_pago(acceso, metodos)
+        return {"mensaje": "Mercado Pago respondió. Métodos disponibles en la cuenta: " + ", ".join(metodos).lower() + "."}
+    if not solicitud:
+        return {"mensaje": "Claves de Clip legibles en este equipo. La verificación en línea requiere un QR de Clip previamente generado."}
+    resultado = pasarelas._api(proveedor, acceso, "/v2/checkout/" + pasarelas._id(solicitud))
+    if not isinstance(resultado, dict) or resultado.get("payment_request_id") != solicitud:
+        raise HTTPException(502, "Clip no reconoció la última solicitud de esta tienda.")
+    return {"mensaje": "Clip respondió y reconoció la última solicitud de esta tienda."}
 
 
 @router.get("/{clave}")

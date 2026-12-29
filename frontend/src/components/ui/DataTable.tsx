@@ -55,7 +55,7 @@ interface CeldaProps {
 
 function Celda({ valor, texto, numerica }: CeldaProps) {
   if (valor === null || valor === undefined || valor === '') {
-    return <span className="text-slate-400">—</span>
+    return <span>—</span>
   }
   if (typeof valor === 'boolean') {
     if (texto === '✅' || texto === '❌') return <span>{texto}</span>

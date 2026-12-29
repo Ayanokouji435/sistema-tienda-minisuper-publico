@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial, partialmethod
 import logging
 from typing import Any
 
@@ -18,6 +19,9 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from backend import sql_comun
+from backend.catalogos import CATALOGOS_QT
+from backend.historial import historial_cliente
 from backend.db import (
     execute,
     fetchall,
@@ -32,12 +36,14 @@ from desktop.qt.componentes import (
     TableView,
     _get_logo_pixmap,
     fit_window_to_screen,
+    registro_seleccionado,
     selected_row_id,
 )
 from desktop.qt.compras import PurchaseCreateView
 from desktop.qt.dashboard import DashboardView
 from desktop.qt.dialogos import (
     autorizar,
+    cerrar_sesion,
     confirm_action,
     friendly_db_error_message,
     show_error,
@@ -51,6 +57,50 @@ from desktop.qt.respaldos import BackupManagementView
 from desktop.qt.ventas import SalesView
 
 logger = logging.getLogger(__name__)
+
+
+# Nombre de menú, catálogo, columna de identificación, icono, singular y formulario.
+_CATALOGOS = {
+    "Categorías": ("categorias", "_id_categoria_real", "🗂", "categoría", productos.categoria),
+    "Productos": ("productos", "id_producto", "🧺", "producto", productos.producto),
+    "Clientes": ("clientes", "_id_cliente_real", "👥", "cliente", contactos.cliente),
+    "Proveedores": ("proveedores", "_id_proveedor_real", "🚚", "proveedor", contactos.proveedor),
+    "Promociones": ("promociones", "_id_promocion_real", "🏷", "promoción", promociones.promocion),
+    "Empleados": ("empleados", "_id_empleado_real", "👤", "empleado", empleados.empleado),
+}
+_MODOS = {"Agregar": "create", "Crear": "create", "Modificar": "edit", "Eliminar": "delete", "Borrar": "delete"}
+_SELECCION_REACTIVAR = {
+    "productos": """
+        SELECT TOP 1000 id_producto, nombre, unidad_medida, codigo_barras, marca, stock
+        FROM dbo.producto
+        WHERE ISNULL(id_estatus,1)=2 OR ISNULL(eliminado,0)=1
+        ORDER BY nombre;
+    """,
+    "clientes": """
+        SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_cliente AS _id_cliente_real, nombre, telefono
+        FROM dbo.cliente
+        WHERE ISNULL(id_estatus,1)=2 OR ISNULL(eliminado,0)=1
+        ORDER BY nombre;
+    """,
+    "proveedores": """
+        SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_proveedor AS _id_proveedor_real, nombre, telefono
+        FROM dbo.proveedor
+        WHERE ISNULL(id_estatus,1)=2 OR ISNULL(eliminado,0)=1
+        ORDER BY nombre;
+    """,
+    "empleados": """
+        SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_empleado AS _id_empleado_real, nombre, usuario, rol
+        FROM dbo.empleado
+        WHERE rol <> 'DUENO' AND (id_estatus=2 OR eliminado=1)
+        ORDER BY nombre;
+    """,
+    "promociones": """
+        SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_promocion AS _id_promocion_real, nombre, tipo, valor, fecha_inicio, fecha_fin, activa
+        FROM dbo.promocion
+        WHERE ISNULL(eliminado,0)=1 OR ISNULL(id_estatus,1)=2 OR ISNULL(activa,1)=0
+        ORDER BY nombre;
+    """,
+}
 
 
 class AdminPanel(QMainWindow):
@@ -105,107 +155,26 @@ class AdminPanel(QMainWindow):
             b.clicked.connect(self.change_page)
             sidebar_layout.addWidget(b)
 
-        btn_productos = QPushButton("🧺 Productos")
-        menu_productos = QMenu(self)
-        menu_productos.addAction("📋 Ver productos", lambda: self.menu_action("Ver Productos"))
-        menu_productos.addAction(
-            "➕ Agregar producto", lambda: self.menu_action("Agregar Producto")
-        )
-        menu_productos.addAction(
-            "✏ Editar producto", lambda: self.menu_action("Modificar Producto")
-        )
-        menu_productos.addAction(
-            "🗑 Eliminar producto", lambda: self.menu_action("Eliminar Producto")
-        )
-        menu_productos.addSeparator()
-        menu_productos.addAction(
-            "📂 Productos desactivados", lambda: self.menu_action("Ver Productos Desactivados")
-        )
-        menu_productos.addAction(
-            "♻ Reactivar producto", lambda: self.menu_action("Reactivar Producto")
-        )
-        btn_productos.setMenu(menu_productos)
-        sidebar_layout.addWidget(btn_productos)
-
-        btn_categorias = QPushButton("🗂 Categorías")
-        menu_cat = QMenu(self)
-        menu_cat.addAction("📋 Ver categorías", lambda: self.menu_action("Ver Categorías"))
-        menu_cat.addAction("➕ Agregar categoría", lambda: self.menu_action("Agregar Categoría"))
-        menu_cat.addAction("✏ Editar categoría", lambda: self.menu_action("Modificar Categoría"))
-        menu_cat.addAction("🗑 Eliminar categoría", lambda: self.menu_action("Eliminar Categoría"))
-        menu_cat.addSeparator()
-        menu_cat.addAction(
-            "📂 Categorías desactivadas", lambda: self.menu_action("Ver Categorías Desactivadas")
-        )
-        menu_cat.addAction("♻ Reactivar categoría", lambda: self.menu_action("Reactivar Categoría"))
-        btn_categorias.setMenu(menu_cat)
-        sidebar_layout.addWidget(btn_categorias)
-
-        btn_clientes = QPushButton("👥 Clientes")
-        menu_clientes = QMenu(self)
-        menu_clientes.addAction("📋 Ver clientes", lambda: self.menu_action("Ver Clientes"))
-        menu_clientes.addAction("➕ Crear cliente", lambda: self.menu_action("Agregar Cliente"))
-        menu_clientes.addAction("✏ Editar cliente", lambda: self.menu_action("Modificar Cliente"))
-        menu_clientes.addAction("🗑 Eliminar cliente", lambda: self.menu_action("Eliminar Cliente"))
-        menu_clientes.addSeparator()
-        menu_clientes.addAction(
-            "🧾 Historial de compras por cliente", lambda: self.menu_action("Historial Cliente")
-        )
-        menu_clientes.addSeparator()
-        menu_clientes.addAction(
-            "📂 Clientes desactivados", lambda: self.menu_action("Ver Clientes Desactivados")
-        )
-        menu_clientes.addAction(
-            "♻ Reactivar cliente", lambda: self.menu_action("Reactivar Cliente")
-        )
-        btn_clientes.setMenu(menu_clientes)
-        sidebar_layout.addWidget(btn_clientes)
-
-        btn_prov = QPushButton("🚚 Proveedores")
-        menu_prov = QMenu(self)
-        menu_prov.addAction("📋 Ver proveedores", lambda: self.menu_action("Ver Proveedores"))
-        menu_prov.addAction("➕ Crear proveedor", lambda: self.menu_action("Agregar Proveedor"))
-        menu_prov.addAction("✏ Editar proveedor", lambda: self.menu_action("Modificar Proveedor"))
-        menu_prov.addAction("🗑 Eliminar proveedor", lambda: self.menu_action("Eliminar Proveedor"))
-        menu_prov.addSeparator()
-        menu_prov.addAction(
-            "📂 Proveedores desactivados", lambda: self.menu_action("Ver Proveedores Desactivados")
-        )
-        menu_prov.addAction(
-            "♻ Reactivar proveedor", lambda: self.menu_action("Reactivar Proveedor")
-        )
-        btn_prov.setMenu(menu_prov)
-        sidebar_layout.addWidget(btn_prov)
-
-        btn_promo = QPushButton("🏷 Promociones")
-        menu_promo = QMenu(self)
-        menu_promo.addAction("📋 Ver promociones", lambda: self.menu_action("Ver Promociones"))
-        menu_promo.addAction("➕ Crear promoción", lambda: self.menu_action("Crear Promoción"))
-        menu_promo.addAction("✏ Editar promoción", lambda: self.menu_action("Modificar Promoción"))
-        menu_promo.addAction("🗑 Eliminar promoción", lambda: self.menu_action("Borrar Promoción"))
-        menu_promo.addSeparator()
-        menu_promo.addAction(
-            "📂 Promociones desactivadas", lambda: self.menu_action("Ver Promociones Desactivadas")
-        )
-        menu_promo.addAction(
-            "♻ Reactivar promoción", lambda: self.menu_action("Reactivar Promoción")
-        )
-        btn_promo.setMenu(menu_promo)
-        sidebar_layout.addWidget(btn_promo)
-
-        btn_emp = QPushButton("👤 Empleados")
-        menu_emp = QMenu(self)
-        menu_emp.addAction("📋 Ver empleados", lambda: self.menu_action("Ver Empleados"))
-        menu_emp.addAction("➕ Crear empleado", lambda: self.menu_action("Agregar Empleado"))
-        menu_emp.addAction("✏ Editar empleado", lambda: self.menu_action("Modificar Empleado"))
-        menu_emp.addAction("🗑 Eliminar empleado", lambda: self.menu_action("Eliminar Empleado"))
-        menu_emp.addSeparator()
-        menu_emp.addAction(
-            "📂 Empleados desactivados", lambda: self.menu_action("Ver Empleados Desactivados")
-        )
-        menu_emp.addAction("♻ Reactivar empleado", lambda: self.menu_action("Reactivar Empleado"))
-        btn_emp.setMenu(menu_emp)
-        sidebar_layout.addWidget(btn_emp)
+        for plural in ("Productos", "Categorías", "Clientes", "Proveedores", "Promociones", "Empleados"):
+            clave, _, icono, nombre, _ = _CATALOGOS[plural]
+            boton = QPushButton(f"{icono} {plural}")
+            menu = QMenu(self)
+            crear = "Agregar" if clave in ("productos", "categorias") else "Crear"
+            estado = "desactivadas" if clave in ("categorias", "promociones") else "desactivados"
+            for etiqueta, accion in (
+                (f"📋 Ver {plural.lower()}", f"Ver {plural}"),
+                (f"➕ {crear} {nombre}", f"{crear} {nombre.capitalize()}"),
+                (f"✏ Editar {nombre}", f"Modificar {nombre.capitalize()}"),
+                (f"🗑 Eliminar {nombre}", f"Eliminar {nombre.capitalize()}"),
+            ):
+                menu.addAction(etiqueta, partial(self.menu_action, accion))
+            if clave == "clientes":
+                menu.addAction("🧾 Historial de compras por cliente", partial(self.menu_action, "Historial Cliente"))
+            menu.addSeparator()
+            menu.addAction(f"📂 {plural} {estado}", partial(self.menu_action, f"Ver {plural} {estado.capitalize()}"))
+            menu.addAction(f"♻ Reactivar {nombre}", partial(self.menu_action, f"Reactivar {nombre.capitalize()}"))
+            boton.setMenu(menu)
+            sidebar_layout.addWidget(boton)
 
         sidebar_layout.addStretch()
 
@@ -281,13 +250,12 @@ class AdminPanel(QMainWindow):
         )
         QTimer.singleShot(0, self.dashboard_view.refresh)
 
-    def go_inventory_low(self):
+    def _abrir_inventario(self, filtro):
         self.stack.setCurrentWidget(self.inventory_view)
-        self.inventory_view.set_stock_filter("LOW")
+        self.inventory_view.set_stock_filter(filtro)
 
-    def go_inventory_out(self):
-        self.stack.setCurrentWidget(self.inventory_view)
-        self.inventory_view.set_stock_filter("OUT")
+    go_inventory_low = partialmethod(_abrir_inventario, "LOW")
+    go_inventory_out = partialmethod(_abrir_inventario, "OUT")
 
     def go_sales_today(self):
         self.stack.setCurrentWidget(self.sales_view)
@@ -327,13 +295,8 @@ class AdminPanel(QMainWindow):
             elif "Mov." in text:
                 self.stack.setCurrentWidget(self.movement_view)
                 self.movement_view.refresh()
-        except Exception as e:
-            logger.exception("No se pudo completar la operación del administrador")
-            msg = friendly_db_error_message(e)
-            if msg:
-                show_warn(self, "Operación no permitida", msg)
-            else:
-                show_error(self, "Error ❌", str(e))
+        except Exception as exc:
+            self._error_administracion(exc)
 
     def _confirm_delete(self, title: str, detail: str) -> bool:
         text = str(detail or "").strip()
@@ -362,148 +325,22 @@ class AdminPanel(QMainWindow):
             return dlg.selected_record()
         return None
 
-    def menu_action(self, action: str):
+    def menu_action(self, action: str, *_):
         if not autorizar(self, self.id_empleado):
             return
         try:
-            if action == "Ver Categorías":
-                cols, rows = fetchall("""
-                    SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_categoria AS _id_categoria_real, nombre
-                    FROM dbo.categoria
-                    WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-                    ORDER BY nombre;
-                """)
-                self.table_view.set_data("🗂 Categorías", cols, rows)
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Categorías actualizadas.")
-                return
-
-            if action == "Ver Categorías Desactivadas":
-                cols, rows = fetchall("""
-                    SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_categoria AS _id_categoria_real, nombre
-                    FROM dbo.categoria
-                    WHERE ISNULL(id_estatus,1)=2 OR ISNULL(eliminado,0)=1
-                    ORDER BY nombre;
-                """)
-                self.table_view.set_data("🗂 Categorías desactivadas", cols, rows)
-                self.table_view.configure_action(
-                    "♻ Reactivar seleccionado",
-                    lambda: self._reactivate_selected_from_table(
-                        mode_name="categoría",
-                        id_key="_id_categoria_real",
-                        name_key="nombre",
-                        reactivate_sql="UPDATE dbo.categoria SET eliminado=0, id_estatus=1 WHERE id_categoria=?;",
-                        refresh_action="Ver Categorías Desactivadas",
-                    ),
-                )
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Categorías desactivadas actualizadas.")
-                return
-
-            if action == "Ver Productos":
-                cols, rows = fetchall("""
-                    SELECT TOP 1000
-                        p.id_producto, p.nombre, p.unidad_medida, p.codigo_barras, p.marca,
-                        c.nombre AS categoria, p.precio_compra, p.precio_venta, p.stock, p.activo
-                    FROM dbo.producto p
-                    LEFT JOIN dbo.categoria c ON c.id_categoria = p.id_categoria
-                    WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
-                    ORDER BY p.id_producto;
-                """)
-                self.table_view.set_data("🧺 Productos", cols, rows)
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Productos actualizados.")
-                return
-
-            if action == "Ver Productos Desactivados":
-                cols, rows = fetchall("""
-                    SELECT TOP 1000
-                        p.id_producto, p.nombre, p.unidad_medida, p.codigo_barras, p.marca,
-                        c.nombre AS categoria, p.precio_compra, p.precio_venta, p.stock, p.activo
-                    FROM dbo.producto p
-                    LEFT JOIN dbo.categoria c ON c.id_categoria = p.id_categoria
-                    WHERE ISNULL(p.id_estatus,1)=2 OR ISNULL(p.eliminado,0)=1
-                    ORDER BY p.id_producto;
-                """)
-                self.table_view.set_data("🧺 Productos desactivados", cols, rows)
-                self.table_view.configure_action(
-                    "♻ Reactivar seleccionado",
-                    lambda: self._reactivate_selected_from_table(
-                        mode_name="producto",
-                        id_key="id_producto",
-                        name_key="nombre",
-                        reactivate_sql="UPDATE dbo.producto SET eliminado=0, id_estatus=1, activo=1, actualizado_en=SYSDATETIME() WHERE id_producto=?;",
-                        refresh_action="Ver Productos Desactivados",
-                    ),
-                )
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Productos desactivados actualizados.")
-                return
-
-            if action == "Ver Clientes":
-                cols, rows = fetchall("""
-                    SELECT TOP 500
-                        ROW_NUMBER() OVER (ORDER BY c.nombre) AS folio,
-                        c.id_cliente AS _id_cliente_real,
-                        c.nombre, c.telefono, c.creado_en, c.actualizado_en, e.nombre AS estatus
-                    FROM dbo.cliente c
-                    LEFT JOIN dbo.estatus e ON e.id_estatus = c.id_estatus
-                    WHERE ISNULL(c.id_estatus,1)=1 AND ISNULL(c.eliminado,0)=0
-                    ORDER BY c.nombre;
-                """)
-                self.table_view.set_data("👥 Clientes", cols, rows)
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Clientes actualizado.")
-                return
-
             if action == "Historial Cliente":
                 # 1) Elegir cliente
                 record = self._pick_record_from_query(
                     "Seleccionar cliente",
-                    """
-                    SELECT TOP 500
-                        ROW_NUMBER() OVER (ORDER BY nombre) AS folio,
-                        id_cliente AS _id_cliente_real,
-                        nombre, telefono
-                    FROM dbo.cliente
-                    WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-                    ORDER BY nombre;
-                    """,
+                    sql_comun.SELECCIONAR_CONTACTO["cliente"],
                 )
                 if not record:
                     return
                 id_cli = int(record["_id_cliente_real"])
                 nombre_cli = str(record.get("nombre", ""))
 
-                # 2) Cargar ventas del cliente
-                cols, rows = fetchall(
-                    """
-                    SELECT
-                        ROW_NUMBER() OVER (ORDER BY v.fecha DESC) AS N,
-                        v.id_venta AS _id_venta_real,
-                        CONVERT(VARCHAR(10), v.fecha, 23) AS fecha,
-                        CONVERT(VARCHAR(8), v.fecha, 108) AS hora,
-                        v.total,
-                        ISNULL(v.metodo_pago, 'N/D') AS metodo_pago,
-                        CASE
-                            WHEN v.pago_recibido IS NOT NULL THEN v.pago_recibido
-                            WHEN UPPER(ISNULL(v.metodo_pago,'')) = 'EFECTIVO' THEN NULL
-                            ELSE v.total
-                        END AS pago_recibido,
-                        CASE
-                            WHEN v.cambio IS NOT NULL THEN v.cambio
-                            WHEN UPPER(ISNULL(v.metodo_pago,'')) = 'EFECTIVO' THEN NULL
-                            ELSE 0
-                        END AS cambio,
-                        e.nombre AS empleado
-                    FROM dbo.venta v
-                    LEFT JOIN dbo.empleado e ON e.id_empleado = v.id_empleado
-                    WHERE v.id_cliente = ?
-                    ORDER BY v.fecha DESC;
-                """,
-                    (id_cli,),
-                )
-
+                cols, rows = historial_cliente(id_cli)
                 self.table_view.set_data(f"🧾 Historial de ventas — {nombre_cli}", cols, rows)
 
                 # Botón para ver ticket completo de la venta seleccionada
@@ -525,401 +362,66 @@ class AdminPanel(QMainWindow):
                     self.status.info(f"{len(rows)} venta(s) encontrada(s) para {nombre_cli}.")
                 return
 
-            if action == "Ver Proveedores":
-                cols, rows = fetchall("""
-                    SELECT TOP 500
-                        ROW_NUMBER() OVER (ORDER BY p.nombre) AS folio,
-                        p.id_proveedor AS _id_proveedor_real,
-                        p.nombre, p.telefono, p.creado_en, p.actualizado_en, e.nombre AS estatus
-                    FROM dbo.proveedor p
-                    LEFT JOIN dbo.estatus e ON e.id_estatus = p.id_estatus
-                    WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
-                    ORDER BY p.nombre;
-                """)
-                self.table_view.set_data("🚚 Proveedores", cols, rows)
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Proveedores actualizado.")
-                return
-
-            if action == "Ver Promociones":
-                cols, rows = fetchall("""
-                    SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_promocion AS _id_promocion_real, nombre, tipo, valor, fecha_inicio, fecha_fin, activa, creado_en, actualizado_en
-                    FROM dbo.promocion
-                    WHERE ISNULL(eliminado,0)=0
-                    ORDER BY nombre;
-                """)
-                self.table_view.set_data("🏷 Promociones", cols, rows)
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Promociones actualizado.")
-                return
-
-            if action == "Ver Empleados":
-                cols, rows = fetchall("""
-                    SELECT TOP 500
-                        ROW_NUMBER() OVER (ORDER BY emp.nombre) AS folio, emp.id_empleado AS _id_empleado_real, emp.nombre, emp.usuario, emp.rol,
-                        emp.puede_ver_productos, emp.puede_ver_stock, emp.puede_ver_ventas,
-                        emp.puede_crear_ventas, emp.puede_crear_compras,
-                        emp.puede_editar_inventario, emp.puede_gestionar_promociones, emp.puede_gestionar_empleados,
-                        ISNULL(emp.puede_gestionar_categorias,0) AS puede_gestionar_categorias,
-                        ISNULL(emp.puede_ajustar_inventario,0) AS puede_ajustar_inventario,
-                        ISNULL(emp.puede_exportar_reportes,0) AS puede_exportar_reportes,
-                        emp.creado_en, emp.actualizado_en, e.nombre AS estatus
-                    FROM dbo.empleado emp
-                    LEFT JOIN dbo.estatus e ON e.id_estatus = emp.id_estatus
-                    WHERE ISNULL(emp.id_estatus,1)=1 AND ISNULL(emp.eliminado,0)=0
-                    ORDER BY emp.nombre;
-                """)
-                self.table_view.set_data("👤 Empleados", cols, rows)
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Empleados actualizado.")
-                return
-
-            if action == "Ver Clientes Desactivados":
-                cols, rows = fetchall("""
-                    SELECT TOP 500
-                        ROW_NUMBER() OVER (ORDER BY c.nombre) AS folio,
-                        c.id_cliente AS _id_cliente_real,
-                        c.nombre, c.telefono, c.creado_en, c.actualizado_en, e.nombre AS estatus
-                    FROM dbo.cliente c
-                    LEFT JOIN dbo.estatus e ON e.id_estatus = c.id_estatus
-                    WHERE ISNULL(c.id_estatus,1)=2 OR ISNULL(c.eliminado,0)=1
-                    ORDER BY c.nombre;
-                """)
-                self.table_view.set_data("👥 Clientes desactivados", cols, rows)
-                self.table_view.configure_action(
-                    "♻ Reactivar seleccionado",
-                    lambda: self._reactivate_selected_from_table(
-                        mode_name="cliente",
-                        id_key="_id_cliente_real",
-                        name_key="nombre",
-                        reactivate_sql="UPDATE dbo.cliente SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_cliente=?;",
-                        refresh_action="Ver Clientes Desactivados",
-                    ),
-                )
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Clientes desactivados actualizados.")
-                return
-
-            if action == "Ver Proveedores Desactivados":
-                cols, rows = fetchall("""
-                    SELECT TOP 500
-                        ROW_NUMBER() OVER (ORDER BY p.nombre) AS folio,
-                        p.id_proveedor AS _id_proveedor_real,
-                        p.nombre, p.telefono, p.creado_en, p.actualizado_en, e.nombre AS estatus
-                    FROM dbo.proveedor p
-                    LEFT JOIN dbo.estatus e ON e.id_estatus = p.id_estatus
-                    WHERE ISNULL(p.id_estatus,1)=2 OR ISNULL(p.eliminado,0)=1
-                    ORDER BY p.nombre;
-                """)
-                self.table_view.set_data("🚚 Proveedores desactivados", cols, rows)
-                self.table_view.configure_action(
-                    "♻ Reactivar seleccionado",
-                    lambda: self._reactivate_selected_from_table(
-                        mode_name="proveedor",
-                        id_key="_id_proveedor_real",
-                        name_key="nombre",
-                        reactivate_sql="UPDATE dbo.proveedor SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_proveedor=?;",
-                        refresh_action="Ver Proveedores Desactivados",
-                    ),
-                )
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Proveedores desactivados actualizados.")
-                return
-
-            if action == "Ver Empleados Desactivados":
-                cols, rows = fetchall("""
-                    SELECT TOP 500
-                        ROW_NUMBER() OVER (ORDER BY emp.nombre) AS folio, emp.id_empleado AS _id_empleado_real, emp.nombre, emp.usuario, emp.rol,
-                        emp.puede_ver_productos, emp.puede_ver_stock, emp.puede_ver_ventas,
-                        emp.puede_crear_ventas, emp.puede_crear_compras,
-                        emp.puede_editar_inventario, emp.puede_gestionar_promociones, emp.puede_gestionar_empleados,
-                        ISNULL(emp.puede_gestionar_categorias,0) AS puede_gestionar_categorias,
-                        ISNULL(emp.puede_ajustar_inventario,0) AS puede_ajustar_inventario,
-                        ISNULL(emp.puede_exportar_reportes,0) AS puede_exportar_reportes,
-                        emp.creado_en, emp.actualizado_en, e.nombre AS estatus
-                    FROM dbo.empleado emp
-                    LEFT JOIN dbo.estatus e ON e.id_estatus = emp.id_estatus
-                    WHERE ISNULL(emp.id_estatus,1)=2 OR ISNULL(emp.eliminado,0)=1
-                    ORDER BY emp.nombre;
-                """)
-                self.table_view.set_data("👤 Empleados desactivados", cols, rows)
-                self.table_view.configure_action(
-                    "♻ Reactivar seleccionado",
-                    lambda: self._reactivate_selected_from_table(
-                        mode_name="empleado",
-                        id_key="_id_empleado_real",
-                        name_key="nombre",
-                        reactivate_sql="UPDATE dbo.empleado SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME(), password_actualizada_en=SYSUTCDATETIME() WHERE id_empleado=? AND rol <> 'DUENO';",
-                        refresh_action="Ver Empleados Desactivados",
-                    ),
-                )
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Empleados desactivados actualizados.")
-                return
-
-            if action == "Ver Promociones Desactivadas":
-                cols, rows = fetchall("""
-                    SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_promocion AS _id_promocion_real, nombre, tipo, valor, fecha_inicio, fecha_fin, activa, creado_en, actualizado_en
-                    FROM dbo.promocion
-                    WHERE ISNULL(eliminado,0)=1 OR ISNULL(id_estatus,1)=2 OR ISNULL(activa,1)=0
-                    ORDER BY nombre;
-                """)
-                self.table_view.set_data("🏷 Promociones desactivadas", cols, rows)
-                self.table_view.configure_action(
-                    "♻ Reactivar seleccionado",
-                    lambda: self._reactivate_selected_from_table(
-                        mode_name="promoción",
-                        id_key="_id_promocion_real",
-                        name_key="nombre",
-                        reactivate_sql="UPDATE dbo.promocion SET eliminado=0, id_estatus=1, activa=1, actualizado_en=SYSDATETIME() WHERE id_promocion=?;",
-                        refresh_action="Ver Promociones Desactivadas",
-                    ),
-                )
-                self.stack.setCurrentWidget(self.table_view)
-                self.status.info("Promociones desactivadas actualizadas.")
-                return
-
-            if action == "Reactivar Producto":
-                record = self._pick_record_from_query(
-                    "Seleccionar producto desactivado",
-                    """
-                    SELECT TOP 1000 id_producto, nombre, unidad_medida, codigo_barras, marca, stock
-                    FROM dbo.producto
-                    WHERE ISNULL(id_estatus,1)=2 OR ISNULL(eliminado,0)=1
-                    ORDER BY nombre;
-                    """,
-                )
-                if record:
-                    pid = int(record["id_producto"])
-                    nombre = str(record.get("nombre") or "producto")
-                    if self._confirm_delete(
-                        "Confirmar reactivación",
-                        f"¿Seguro que deseas reactivar este producto?\n\n{nombre}",
-                    ):
-                        execute(
-                            "UPDATE dbo.producto SET eliminado=0, id_estatus=1, activo=1, actualizado_en=SYSDATETIME() WHERE id_producto=?;",
-                            (pid,),
+            verbo, _, destino = action.partition(" ")
+            for plural, (clave, id_key, icono, nombre, formulario) in _CATALOGOS.items():
+                femenino = clave in ("categorias", "promociones")
+                estado = "Desactivadas" if femenino else "Desactivados"
+                desactivados = f"{plural} {estado}"
+                config = CATALOGOS_QT[clave]
+                if verbo == "Ver" and destino in (plural, desactivados):
+                    inactivo = destino == desactivados
+                    cols, rows = fetchall(config["inactivos" if inactivo else "activos"])
+                    titulo = destino if not inactivo else f"{plural} {estado.lower()}"
+                    self.table_view.set_data(f"{icono} {titulo}", cols, rows)
+                    if inactivo:
+                        self.table_view.configure_action(
+                            "♻ Reactivar seleccionado",
+                            partial(self._reactivar, clave, id_key, nombre, desactivados),
                         )
-                        self.status.info("Producto reactivado correctamente.")
-                        self.menu_action("Ver Productos Desactivados")
-                return
-
-            if action == "Reactivar Cliente":
-                record = self._pick_record_from_query(
-                    "Seleccionar cliente desactivado",
-                    """
-                    SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_cliente AS _id_cliente_real, nombre, telefono
-                    FROM dbo.cliente
-                    WHERE ISNULL(id_estatus,1)=2 OR ISNULL(eliminado,0)=1
-                    ORDER BY nombre;
-                    """,
-                )
-                if record:
-                    cid = int(record["_id_cliente_real"])
-                    nombre = str(record.get("nombre") or "cliente")
-                    if self._confirm_delete(
-                        "Confirmar reactivación",
-                        f"¿Seguro que deseas reactivar este cliente?\n\n{nombre}",
-                    ):
-                        execute(
-                            "UPDATE dbo.cliente SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_cliente=?;",
-                            (cid,),
+                    self.stack.setCurrentWidget(self.table_view)
+                    self.status.info(f"{titulo} {'actualizadas' if femenino else 'actualizados'}.")
+                    return
+                if destino != nombre.capitalize():
+                    continue
+                if verbo in _MODOS:
+                    formulario(self, _MODOS[verbo])
+                elif verbo == "Reactivar":
+                    if clave == "categorias":
+                        self.menu_action(f"Ver {desactivados}")
+                    else:
+                        estado = "desactivada" if femenino else "desactivado"
+                        fila = self._pick_record_from_query(
+                            f"Seleccionar {nombre} {estado}", _SELECCION_REACTIVAR[clave]
                         )
-                        self.status.info("Cliente reactivado correctamente.")
-                        self.menu_action("Ver Clientes Desactivados")
+                        if fila:
+                            self._reactivar(clave, id_key, nombre, desactivados, fila)
                 return
+        except Exception as exc:
+            self._error_administracion(exc)
 
-            if action == "Reactivar Proveedor":
-                record = self._pick_record_from_query(
-                    "Seleccionar proveedor desactivado",
-                    """
-                    SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_proveedor AS _id_proveedor_real, nombre, telefono
-                    FROM dbo.proveedor
-                    WHERE ISNULL(id_estatus,1)=2 OR ISNULL(eliminado,0)=1
-                    ORDER BY nombre;
-                    """,
-                )
-                if record:
-                    pid = int(record["_id_proveedor_real"])
-                    nombre = str(record.get("nombre") or "proveedor")
-                    if self._confirm_delete(
-                        "Confirmar reactivación",
-                        f"¿Seguro que deseas reactivar este proveedor?\n\n{nombre}",
-                    ):
-                        execute(
-                            "UPDATE dbo.proveedor SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_proveedor=?;",
-                            (pid,),
-                        )
-                        self.status.info("Proveedor reactivado correctamente.")
-                        self.menu_action("Ver Proveedores Desactivados")
-                return
-
-            if action == "Reactivar Empleado":
-                record = self._pick_record_from_query(
-                    "Seleccionar empleado desactivado",
-                    """
-                    SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_empleado AS _id_empleado_real, nombre, usuario, rol
-                    FROM dbo.empleado
-                    WHERE rol <> 'DUENO' AND (id_estatus=2 OR eliminado=1)
-                    ORDER BY nombre;
-                    """,
-                )
-                if record:
-                    eid = int(record["_id_empleado_real"])
-                    nombre = str(record.get("nombre") or "empleado")
-                    if self._confirm_delete(
-                        "Confirmar reactivación",
-                        f"¿Seguro que deseas reactivar este empleado?\n\n{nombre}",
-                    ):
-                        execute(
-                            "UPDATE dbo.empleado SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME(), password_actualizada_en=SYSUTCDATETIME() WHERE id_empleado=? AND rol <> 'DUENO';",
-                            (eid,),
-                        )
-                        self.status.info("Empleado reactivado correctamente.")
-                        self.menu_action("Ver Empleados Desactivados")
-                return
-
-            if action == "Reactivar Promoción":
-                record = self._pick_record_from_query(
-                    "Seleccionar promoción desactivada",
-                    """
-                    SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio, id_promocion AS _id_promocion_real, nombre, tipo, valor, fecha_inicio, fecha_fin, activa
-                    FROM dbo.promocion
-                    WHERE ISNULL(eliminado,0)=1 OR ISNULL(id_estatus,1)=2 OR ISNULL(activa,1)=0
-                    ORDER BY nombre;
-                    """,
-                )
-                if record:
-                    prid = int(record["_id_promocion_real"])
-                    nombre = str(record.get("nombre") or "promoción")
-                    if self._confirm_delete(
-                        "Confirmar reactivación",
-                        f"¿Seguro que deseas reactivar esta promoción?\n\n{nombre}",
-                    ):
-                        execute(
-                            "UPDATE dbo.promocion SET eliminado=0, id_estatus=1, activa=1, actualizado_en=SYSDATETIME() WHERE id_promocion=?;",
-                            (prid,),
-                        )
-                        self.status.info("Promoción reactivada correctamente.")
-                        self.menu_action("Ver Promociones Desactivadas")
-                return
-
-            if action == "Agregar Categoría":
-                productos.categoria(self, "create")
-                return
-            if action == "Modificar Categoría":
-                productos.categoria(self, "edit")
-                return
-            if action == "Eliminar Categoría":
-                productos.categoria(self, "delete")
-                return
-            if action == "Reactivar Categoría":
-                self.menu_action("Ver Categorías Desactivadas")
-                return
-
-            if action == "Agregar Producto":
-                productos.producto(self, "create")
-                return
-            if action == "Modificar Producto":
-                productos.producto(self, "edit")
-                return
-            if action == "Eliminar Producto":
-                productos.producto(self, "delete")
-                return
-
-            if action == "Agregar Cliente":
-                contactos.cliente(self, "create")
-                return
-            if action == "Modificar Cliente":
-                contactos.cliente(self, "edit")
-                return
-            if action == "Eliminar Cliente":
-                contactos.cliente(self, "delete")
-                return
-
-            if action == "Agregar Proveedor":
-                contactos.proveedor(self, "create")
-                return
-            if action == "Modificar Proveedor":
-                contactos.proveedor(self, "edit")
-                return
-            if action == "Eliminar Proveedor":
-                contactos.proveedor(self, "delete")
-                return
-
-            if action == "Crear Promoción":
-                promociones.promocion(self, "create")
-                return
-            if action == "Modificar Promoción":
-                promociones.promocion(self, "edit")
-                return
-            if action == "Borrar Promoción":
-                promociones.promocion(self, "delete")
-                return
-
-            if action == "Agregar Empleado":
-                empleados.empleado(self, "create")
-                return
-            if action == "Modificar Empleado":
-                empleados.empleado(self, "edit")
-                return
-            if action == "Eliminar Empleado":
-                empleados.empleado(self, "delete")
-                return
-
-        except Exception as e:
-            logger.exception("No se pudo completar la operación del administrador")
-            msg = friendly_db_error_message(e)
-            if msg:
-                show_warn(self, "Operación no permitida", msg)
-            else:
-                show_error(self, "Error ❌", str(e))
-
-    def _reactivate_selected_from_table(
-        self, mode_name: str, id_key: str, name_key: str, reactivate_sql: str, refresh_action: str
-    ):
+    def _reactivar(self, clave, id_key, nombre, desactivados, fila=None):
         try:
-            record_id = selected_row_id(self.table_view.table, id_key)
-            if record_id is None:
-                show_warn(
-                    self,
-                    "Selecciona un registro",
-                    f"Selecciona un {mode_name} de la lista de desactivados.",
-                )
+            if fila is None:
+                fila = registro_seleccionado(self.table_view.table)
+            if not fila:
+                show_warn(self, "Selecciona un registro", f"Selecciona un {nombre} de la lista de desactivados.")
                 return
-            sel = (
-                self.table_view.table.selectionModel().selectedRows()
-                if self.table_view.table.selectionModel()
-                else []
-            )
-            nombre = mode_name
-            data = getattr(self.table_view.table, "_data", [])
-            if sel:
-                idx = sel[0].row()
-                if 0 <= idx < len(data):
-                    nombre = str(data[idx].get(name_key) or mode_name)
-            if not self._confirm_delete(
-                "Confirmar reactivación",
-                f"¿Seguro que deseas reactivar este {mode_name}?\n\n{nombre}",
-            ):
+            registro = int(fila[id_key])
+            detalle = fila.get("nombre") or nombre
+            if not self._confirm_delete("Confirmar reactivación", f"¿Seguro que deseas reactivar?\n\n{detalle}"):
                 return
-            execute(reactivate_sql, (record_id,))
-            self.status.info(f"{mode_name.capitalize()} reactivado correctamente.")
-            self.menu_action(refresh_action)
-        except Exception as e:
-            logger.exception("No se pudo completar la operación del administrador")
-            msg = friendly_db_error_message(e)
-            if msg:
-                show_warn(self, "Operación no permitida", msg)
-            else:
-                show_error(self, "Error ❌", str(e))
+            execute(CATALOGOS_QT[clave]["reactivar"], (registro,))
+            self.status.info(f"{nombre.capitalize()} reactivado correctamente.")
+            self.menu_action(f"Ver {desactivados}")
+        except Exception as exc:
+            self._error_administracion(exc)
 
-    def logout(self):
-        if not confirm_action(self, "cerrar sesión"):
-            return
-        logger.info("Cierre de sesión administrador ID=%s", self.id_empleado)
-        self.close()
-        from .acceso import LoginWindow
+    def _error_administracion(self, exc):
+        logger.exception("No se pudo completar la operación del administrador")
+        msg = friendly_db_error_message(exc)
+        if msg:
+            show_warn(self, "Operación no permitida", msg)
+        else:
+            show_error(self, "Error ❌", str(exc))
 
-        self.login_win = LoginWindow()
-        self.login_win.show()
+    logout = partialmethod(cerrar_sesion, "administrador")

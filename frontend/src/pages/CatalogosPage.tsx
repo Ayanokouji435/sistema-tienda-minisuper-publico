@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Opciones } from '../components/ui/Opciones'
+import { Modal } from '../components/ui/Modal'
+import { formatFechaMX, haceDias, hoy } from '../utils/fechas'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Download, Pencil, Plus, Receipt, RefreshCcw, Search, Trash2, X } from 'lucide-react'
+import { Download, Pencil, Plus, Receipt, RefreshCcw, Search, Trash2 } from 'lucide-react'
 import client, { errorMessage } from '../api/client'
 import { useApi } from '../api/useApi'
+import { rutaCatalogo } from '../api/catalogos'
 import { useAuth } from '../auth/AuthContext'
 import { tienePermiso } from '../components/layout/AppShell'
 import { ReceiptPrint } from '../components/ReceiptPrint'
@@ -157,38 +161,27 @@ function formatearCelda(columna: string, valor: CellValue): CellValue {
     return esVerdadero(valor) ? 'Activo' : 'Desactivado'
   }
   if (typeof valor !== 'string' || !COLUMNAS_FECHA.has(columna)) return valor
-  const coincidencia = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}))?/.exec(valor.trim())
-  if (!coincidencia) return valor
-  const base = `${coincidencia[3]}/${coincidencia[2]}/${coincidencia[1]}`
-  return coincidencia[4] ? `${base} ${coincidencia[4]}` : base
+  return formatFechaMX(valor)
 }
 
 /** Prepara la tabla: oculta columnas internas, bonita encabezados y guarda la fila completa. */
-function prepararTabla(datos: TableData, entidad: string): TableData {
+function prepararTabla(datos: TableData, entidad: string, csv = false): TableData {
   const ocultas = COLUMNAS_OCULTAS[entidad] ?? []
   const visibles = datos.columns
     .map((columna, indice) => ({ columna, indice }))
     .filter(({ columna }) => !columna.startsWith('_') && !ocultas.includes(columna))
   const filas = datos.rows.map((fila) => {
     const visible = visibles.map(({ columna, indice }) =>
-      formatearCelda(columna, fila[indice]),
+      csv ? fila[indice] : formatearCelda(columna, fila[indice]),
     ) as FilaVisible
     visible._filaCompleta = fila
     return visible
   })
   return {
-    columns: visibles.map(({ columna }) => etiquetaColumna(columna)),
+    columns: visibles.map(({ columna }) => csv ? columna : etiquetaColumna(columna)),
     rows: filas,
     total: datos.total,
   }
-}
-
-function fechaLegacy(diasDesdeHoy = 0): string {
-  const fecha = new Date()
-  fecha.setDate(fecha.getDate() + diasDesdeHoy)
-  const dia = String(fecha.getDate()).padStart(2, '0')
-  const mes = String(fecha.getMonth() + 1).padStart(2, '0')
-  return `${dia}/${mes}/${fecha.getFullYear()}`
 }
 
 function camposParaEntidad(
@@ -247,9 +240,11 @@ function camposParaEntidad(
           opciones: [
             { valor: 'PORCENTAJE', texto: 'Porcentaje' },
             { valor: 'FIJO', texto: 'Monto fijo' },
+            { valor: '2X1', texto: '2x1 · por cada dos piezas' },
+            { valor: '3X2', texto: '3x2 · por cada tres piezas' },
           ],
         },
-        { nombre: 'valor', etiqueta: 'Valor', tipo: 'numero', requerido: true, paso: '0.01', placeholder: '0.00' },
+        { nombre: 'valor', etiqueta: 'Valor (automático en 2x1 y 3x2)', tipo: 'numero', requerido: true, paso: '0.01', placeholder: '0.00' },
         { nombre: 'fecha_inicio', etiqueta: 'Fecha de inicio', tipo: 'fecha' },
         { nombre: 'fecha_fin', etiqueta: 'Fecha de fin', tipo: 'fecha' },
         { nombre: 'activa', etiqueta: 'Promoción activa', tipo: 'checkbox', anchoCompleto: true },
@@ -315,51 +310,6 @@ function esVerdadero(valor: CellValue): boolean {
   return false
 }
 
-interface ModalProps {
-  titulo: ReactNode
-  onCerrar: () => void
-  children: ReactNode
-  ancho?: string
-}
-
-function Modal({ titulo, onCerrar, children, ancho = 'max-w-4xl' }: ModalProps) {
-  useEffect(() => {
-    const alPresionar = (evento: KeyboardEvent) => {
-      if (evento.key === 'Escape') onCerrar()
-    }
-    window.addEventListener('keydown', alPresionar)
-    return () => window.removeEventListener('keydown', alPresionar)
-  }, [onCerrar])
-
-  return (
-    <div
-      className="fixed inset-0 z-50 grid place-items-center bg-ink-900/50 p-4"
-      onClick={onCerrar}
-    >
-      <div
-        className={`card flex max-h-[90vh] w-full ${ancho} flex-col overflow-hidden`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={typeof titulo === 'string' ? titulo : 'Detalle'}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <h2 className="flex items-center gap-2 text-sm font-bold text-ink-900">{titulo}</h2>
-          <button
-            type="button"
-            className="rounded-lg p-1.5 hover:bg-slate-100"
-            onClick={onCerrar}
-            aria-label="Cerrar"
-          >
-            <X className="h-5 w-5 text-slate-500" />
-          </button>
-        </header>
-        <div className="scroll-thin min-h-0 overflow-y-auto">{children}</div>
-      </div>
-    </div>
-  )
-}
-
 /** Historial de ventas de un cliente, con acceso al ticket de cada venta. */
 function HistorialClienteModal({
   idCliente,
@@ -381,6 +331,7 @@ function HistorialClienteModal({
 
   return (
     <Modal
+      ancho="max-w-4xl"
       titulo={`Historial de ventas — ${nombreCliente}`}
       onCerrar={ticketAbierto ? () => setTicketAbierto(false) : onCerrar}
     >
@@ -436,6 +387,20 @@ interface AccionTabla {
   alEjecutar: () => void
 }
 
+function useOpcionesCatalogo(datos: TableData | null) {
+  return useMemo<OpcionCampo[]>(() => {
+    if (!datos) return []
+    const indiceId = datos.columns.indexOf('id')
+    const indiceNombre = datos.columns.indexOf('nombre')
+    return datos.rows
+      .map((fila) => ({
+        valor: Number(indiceId >= 0 ? fila[indiceId] : fila[0]),
+        texto: String(indiceNombre >= 0 ? fila[indiceNombre] : fila[1] ?? ''),
+      }))
+      .filter((opcion) => Number.isFinite(opcion.valor) && opcion.valor > 0 && opcion.texto.trim() !== '')
+  }, [datos])
+}
+
 export function CatalogosPage() {
   const { user, logout } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -486,56 +451,24 @@ export function CatalogosPage() {
   }, [searchParams, entidad])
 
   const { data, loading, error: errorApi, reload } = useApi<TableData>(
-    `/api/catalogos/${entidad}?inactivos=${inactivos}`,
+    rutaCatalogo(entidad, inactivos),
   )
   const { data: categoriasData } = useApi<TableData>(
-    entidad === 'productos' && esDueno ? '/api/catalogos/categorias' : null,
+    entidad === 'productos' && esDueno ? rutaCatalogo('categorias') : null,
   )
   const { data: productosData } = useApi<TableData>(
-    entidad === 'promociones' && puedeEntidad('promociones', true) ? '/api/catalogos/productos' : null,
+    entidad === 'promociones' && puedeEntidad('promociones', true) ? rutaCatalogo('productos') : null,
   )
   const { data: proveedoresData } = useApi<TableData>(
-    entidad === 'productos' && esDueno ? '/api/catalogos/proveedores' : null,
+    entidad === 'productos' && esDueno ? rutaCatalogo('proveedores') : null,
   )
   const { data: datosPicker } = useApi<TableData>(
-    picker ? `/api/catalogos/${entidad}?inactivos=${picker === 'reactivar'}` : null,
+    picker ? rutaCatalogo(entidad, picker === 'reactivar') : null,
   )
 
-  const opcionesCategoria = useMemo<OpcionCampo[]>(() => {
-    if (!categoriasData) return []
-    const indiceId = categoriasData.columns.indexOf('id')
-    const indiceNombre = categoriasData.columns.indexOf('nombre')
-    return categoriasData.rows
-      .map((fila) => ({
-        valor: Number(indiceId >= 0 ? fila[indiceId] : fila[0]),
-        texto: String(indiceNombre >= 0 ? fila[indiceNombre] : fila[1] ?? ''),
-      }))
-      .filter((opcion) => Number.isFinite(opcion.valor) && opcion.valor > 0 && opcion.texto.trim() !== '')
-  }, [categoriasData])
-
-  const opcionesProducto = useMemo<OpcionCampo[]>(() => {
-    if (!productosData) return []
-    const indiceId = productosData.columns.indexOf('id')
-    const indiceNombre = productosData.columns.indexOf('nombre')
-    return productosData.rows
-      .map((fila) => ({
-        valor: Number(indiceId >= 0 ? fila[indiceId] : fila[0]),
-        texto: String(indiceNombre >= 0 ? fila[indiceNombre] : fila[1] ?? ''),
-      }))
-      .filter((opcion) => Number.isFinite(opcion.valor) && opcion.valor > 0 && opcion.texto.trim() !== '')
-  }, [productosData])
-
-  const opcionesProveedor = useMemo<OpcionCampo[]>(() => {
-    if (!proveedoresData) return []
-    const indiceId = proveedoresData.columns.indexOf('id')
-    const indiceNombre = proveedoresData.columns.indexOf('nombre')
-    return proveedoresData.rows
-      .map((fila) => ({
-        valor: Number(indiceId >= 0 ? fila[indiceId] : fila[0]),
-        texto: String(indiceNombre >= 0 ? fila[indiceNombre] : fila[1] ?? ''),
-      }))
-      .filter((opcion) => Number.isFinite(opcion.valor) && opcion.valor > 0 && opcion.texto.trim() !== '')
-  }, [proveedoresData])
+  const opcionesCategoria = useOpcionesCatalogo(categoriasData)
+  const opcionesProducto = useOpcionesCatalogo(productosData)
+  const opcionesProveedor = useOpcionesCatalogo(proveedoresData)
 
   const idCategoriaPorNombre = useMemo(
     () => new Map(opcionesCategoria.map((opcion) => [opcion.texto.trim().toLowerCase(), opcion.valor])),
@@ -573,7 +506,7 @@ export function CatalogosPage() {
           stock: 0,
           stock_minimo: 0,
           costo_promedio: 0,
-          fecha_caducidad: fechaLegacy(),
+          fecha_caducidad: formatFechaMX(hoy()),
           activo: true,
         })
       }
@@ -581,8 +514,8 @@ export function CatalogosPage() {
         Object.assign(base, {
           tipo: 'PORCENTAJE',
           valor: 1,
-          fecha_inicio: fechaLegacy(),
-          fecha_fin: fechaLegacy(7),
+          fecha_inicio: formatFechaMX(hoy()),
+          fecha_fin: formatFechaMX(haceDias(-7)),
           activa: false,
           aplica_todos: false,
           cantidad_min: 1,
@@ -625,20 +558,33 @@ export function CatalogosPage() {
 
   const idSeleccion = idDeFila(seleccion)
 
-  const indiceNombre = data?.columns.indexOf('nombre') ?? -1
-  const dataFiltrada = useMemo<TableData | null>(() => {
-    if (!data) return null
+  const [exportando, setExportando] = useState(false)
+  function filtrarNombre(tabla: TableData): TableData {
+    const indiceNombre = tabla.columns.indexOf('nombre')
     const busqueda = busquedaNombre.trim().toLowerCase()
-    if (!busqueda || indiceNombre < 0) return data
-    const filas = data.rows.filter((fila) =>
+    if (!busqueda || indiceNombre < 0) return tabla
+    const filas = tabla.rows.filter((fila) =>
       String(fila[indiceNombre] ?? '').toLowerCase().includes(busqueda),
     )
-    return { ...data, rows: filas, total: filas.length }
-  }, [data, busquedaNombre, indiceNombre])
+    return { ...tabla, rows: filas, total: filas.length }
+  }
+
+  async function exportarCatalogo() {
+    setExportando(true)
+    setError('')
+    try {
+      const respuesta = await client.get<TableData>(rutaCatalogo(entidad, inactivos))
+      descargarCsv(prepararTabla(filtrarNombre(respuesta.data), entidad, true), `catalogo_${entidad}`)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setExportando(false)
+    }
+  }
 
   const datosTabla = useMemo(
-    () => (dataFiltrada ? prepararTabla(dataFiltrada, entidad) : null),
-    [dataFiltrada, entidad],
+    () => (data ? prepararTabla(filtrarNombre(data), entidad) : null),
+    [data, busquedaNombre, entidad],
   )
 
   const limpiarEstados = () => {
@@ -811,8 +757,8 @@ export function CatalogosPage() {
       acciones={
         <div className="flex flex-wrap items-center gap-2">
           {datosTabla && (
-            <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => descargarCsv(datosTabla, `catalogo_${entidad}`)}>
-              <Download className="h-4 w-4" /> Exportar CSV
+            <button type="button" className="btn btn-ghost whitespace-nowrap" disabled={exportando} onClick={() => void exportarCatalogo()}>
+              <Download className="h-4 w-4" /> {exportando ? 'Exportando…' : 'Exportar CSV'}
             </button>
           )}
           {puedeEntidad(entidad, true) && (
@@ -827,7 +773,7 @@ export function CatalogosPage() {
         <div className="min-w-[200px] flex-1">
           <label className="label" htmlFor="entidad">Catálogo</label>
           <select id="entidad" className="input" value={entidad} onChange={(event) => cambiarEntidad(event.target.value)}>
-            {entidadesVisibles.map((opcion) => <option key={opcion.valor} value={opcion.valor}>{opcion.texto}</option>)}
+            <Opciones lista={entidadesVisibles} />
           </select>
         </div>
         <div className="min-w-[180px]">

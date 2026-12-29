@@ -2,12 +2,12 @@
   "name": "sistema-tienda-frontend",
   "private": true,
   "license": "UNLICENSED",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "prebuild": "node -e \"require('fs').copyFileSync('../THIRD_PARTY_NOTICES.md','public/THIRD_PARTY_NOTICES.md')\"",
     "build": "tsc -b && vite build",
+    "postbuild": "node -e \"require('fs').copyFileSync('../THIRD_PARTY_NOTICES.md','dist/THIRD_PARTY_NOTICES.md')\"",
     "preview": "vite preview"
   },
   "dependencies": {

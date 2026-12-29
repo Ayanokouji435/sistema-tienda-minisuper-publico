@@ -10,6 +10,8 @@ import pyodbc
 
 from .fechas import get_cdmx_now_naive
 from .formatos import is_granel_unit
+from .turnos import turno_venta
+from . import fidelidad, lotes
 
 
 def base_linea(cantidad: int, unidad: str | None, precio: Decimal) -> Decimal:
@@ -34,7 +36,10 @@ def guardar_venta(
     detalle: list[dict[str, Any]],
     pago: Decimal,
     cambio: Decimal,
+    efectivo_mixto: Decimal = Decimal(0),
 ) -> int:
+    turno = turno_venta(cur, empleado)
+    tasa, usados = fidelidad.validar(cur, cliente, detalle) if metodo != "CREDITO" else (None, 0)
     cur.execute(
         "EXEC dbo.sp_crear_venta_json @id_empleado=?, @id_cliente=?, @metodo_pago=?, "
         "@detalle_json=?, @fecha=?;",
@@ -46,12 +51,29 @@ def guardar_venta(
 
     # Si falla el cobro se revierte también el inventario.
     cur.execute(
-        "UPDATE dbo.venta SET pago_recibido=?, cambio=?, actualizado_en=SYSDATETIME() "
+        "UPDATE dbo.venta SET pago_recibido=?, cambio=?, efectivo_mixto=?, id_turno=?, actualizado_en=SYSDATETIME() "
         "WHERE id_venta=? AND total=?;",
-        (pago, cambio, venta, pago - cambio),
+        (0 if metodo == "CREDITO" else pago, cambio, efectivo_mixto, turno, venta, pago - cambio),
     )
     if cur.rowcount != 1:
         raise RuntimeError("El pago de la venta no coincide con sus partidas.")
+    cur.execute(
+        "INSERT dbo.costo_venta(id_detalle,costo,divisor,estimado) "
+        "SELECT d.id_detalle,COALESCE(NULLIF(p.costo_promedio,0),p.precio_compra,0),"
+        "CASE WHEN p.unidad_medida='granel' THEN 1000 ELSE 1 END,0 "
+        "FROM dbo.detalle_venta d JOIN dbo.producto p ON p.id_producto=d.id_producto WHERE d.id_venta=?",
+        venta,
+    )
+    for item in detalle:
+        if ajuste := item.get("autorizacion"):
+            cur.execute(
+                "INSERT dbo.autorizacion_precio(id_venta,id_producto,autorizado_por,catalogo,aplicado,motivo) "
+                "VALUES (?,?,?,?,?,?)", venta, item["id_producto"], ajuste["empleado"],
+                Decimal(ajuste["catalogo"]), Decimal(ajuste["aplicado"]), ajuste["motivo"],
+            )
+        lotes.salida(cur, item["id_producto"], item["cantidad"], empleado, venta=venta)
+    if tasa or usados:
+        fidelidad.registrar(cur, venta, cliente, detalle, pago-cambio, tasa, usados)
     return int(venta)
 
 

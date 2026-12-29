@@ -5,15 +5,13 @@ import {
   Coins,
   CreditCard,
   Download,
-  FileSpreadsheet,
-  FileText,
   ReceiptText,
   RefreshCw,
   Scale,
   Save,
   type LucideIcon,
 } from 'lucide-react'
-import axios from 'axios'
+import { ExportarReporte } from '../components/ui/ExportarReporte'
 import client, { errorMessage } from '../api/client'
 import { useApi } from '../api/useApi'
 import { DataTable } from '../components/ui/DataTable'
@@ -21,8 +19,8 @@ import { KpiCard } from '../components/ui/KpiCard'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { CellValue, TableData } from '../types'
-import { haceDias, hoy } from '../utils/fechas'
-import { descargarBlob, dinero } from '../utils/csv'
+import { formatFechaMX, haceDias, hoy } from '../utils/fechas'
+import { dinero } from '../utils/csv'
 
 interface CorteResumen {
   cols: string[]
@@ -37,33 +35,6 @@ interface CorteResumen {
 const ICONOS: LucideIcon[] = [CircleDollarSign, CreditCard, Coins, ReceiptText, Scale]
 const METODOS_CANONICOS = ['EFECTIVO', 'TARJETA', 'TRANSFERENCIA']
 
-/** ISO de la BD -> dd/MM/yyyy [HH:mm]. */
-function fechaMx(valor: string | null): string {
-  if (!valor) return 'N/D'
-  const partes = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(valor)
-  if (!partes) return valor
-  const [, anio, mes, dia, hora, minuto] = partes
-  return hora && minuto ? `${dia}/${mes}/${anio} ${hora}:${minuto}` : `${dia}/${mes}/${anio}`
-}
-
-/** Fecha local en dd-mm-yyyy para el nombre del archivo descargado. */
-function fechaArchivo(): string {
-  return hoy().split('-').reverse().join('-')
-}
-
-/** Con responseType='blob' el detail de FastAPI llega como blob: se decodifica. */
-async function mensajeError(err: unknown): Promise<string> {
-  if (axios.isAxiosError(err) && err.response?.data instanceof Blob) {
-    const texto = await err.response.data.text()
-    try {
-      const cuerpo = JSON.parse(texto) as { detail?: unknown }
-      if (typeof cuerpo.detail === 'string') return cuerpo.detail
-    } catch { /* no era JSON: se usa el texto plano */ }
-    return texto || errorMessage(err)
-  }
-  return errorMessage(err)
-}
-
 export function CortePage() {
   const [desde, setDesde] = useState(haceDias(30))
   const [hasta, setHasta] = useState(hoy())
@@ -76,7 +47,6 @@ export function CortePage() {
   const [mensaje, setMensaje] = useState('')
   const [error, setError] = useState('')
   const [guardando, setGuardando] = useState(false)
-  const [exportando, setExportando] = useState<'xlsx' | 'pdf' | null>(null)
 
   const guardar = async (event: FormEvent) => {
     event.preventDefault()
@@ -99,25 +69,6 @@ export function CortePage() {
       setError(errorMessage(err))
     } finally {
       setGuardando(false)
-    }
-  }
-
-  const exportar = async (formato: 'xlsx' | 'pdf') => {
-    setError('')
-    setExportando(formato)
-    try {
-      const respuesta = await client.get<Blob>(
-        `/api/exportes/corte?desde=${desde}&hasta=${hasta}&formato=${formato}`,
-        { responseType: 'blob' },
-      )
-      descargarBlob(
-        new Blob([respuesta.data], { type: respuesta.headers['content-type'] as string || 'application/octet-stream' }),
-        `corte_caja_${fechaArchivo()}.${formato}`,
-      )
-    } catch (err: unknown) {
-      setError(`No se pudo exportar el corte: ${await mensajeError(err)}`)
-    } finally {
-      setExportando(null)
     }
   }
 
@@ -161,24 +112,24 @@ export function CortePage() {
                   valor={dinero(total)}
                   icono={Icono}
                   tono={(['brand', 'sky', 'emerald', 'amber'] as const)[indice % 4]}
-                  pie="del turno de hoy"
+                  pie="ventas de hoy"
                 />
               )
             })
           : <KpiCard titulo="Sin ventas hoy" valor={dinero(0)} icono={Coins} tono="brand" />}
-        <KpiCard titulo="Ventas registradas" valor={String(datos?.ventas ?? 0)} icono={ReceiptText} tono="sky" pie="turno de hoy" />
+        <KpiCard titulo="Ventas registradas" valor={String(datos?.ventas ?? 0)} icono={ReceiptText} tono="sky" pie="hoy" />
       </div>
 
-      <SectionCard titulo="Resumen del turno" subtitulo=" Primer y último movimiento del día">
+      <SectionCard titulo="Resumen del día" subtitulo="Ventas de todos los cajeros. Para conciliar el fondo, las entradas y los retiros, abre Turnos de caja.">
         <div className="flex flex-wrap gap-x-8 gap-y-2 px-5 py-4 text-sm text-slate-600">
-          <span className="flex items-center gap-2"><Clock className="h-4 w-4 text-slate-400" /> Primera venta: <strong>{fechaMx(datos?.primera_venta ?? null)}</strong></span>
-          <span className="flex items-center gap-2"><Clock className="h-4 w-4 text-slate-400" /> Última venta: <strong>{fechaMx(datos?.ultima_venta ?? null)}</strong></span>
+          <span className="flex items-center gap-2"><Clock className="h-4 w-4 text-slate-400" /> Primera venta: <strong>{formatFechaMX(datos?.primera_venta) || 'N/D'}</strong></span>
+          <span className="flex items-center gap-2"><Clock className="h-4 w-4 text-slate-400" /> Última venta: <strong>{formatFechaMX(datos?.ultima_venta) || 'N/D'}</strong></span>
           <span className="flex items-center gap-2"><CircleDollarSign className="h-4 w-4 text-slate-400" /> Total en caja: <strong>{dinero(datos?.total)}</strong></span>
         </div>
       </SectionCard>
 
       <div className="grid gap-5 xl:grid-cols-[360px_1fr]">
-        <SectionCard titulo="Realizar corte" subtitulo="Registra el efectivo contado">
+        <SectionCard titulo="Realizar corte" subtitulo="Solo efectivo de las ventas del día. Excluye el fondo y compensa los movimientos de caja.">
           <form onSubmit={guardar} className="space-y-4 p-5">
             <div>
               <label className="label" htmlFor="total-fisico">Total físico contado</label>
@@ -228,12 +179,7 @@ export function CortePage() {
               <button type="button" className="btn btn-ghost min-w-0 !px-3 !py-1.5 !text-xs" onClick={historial.reload}>
                 <RefreshCw className="h-4 w-4 shrink-0" /> <span className="truncate">Actualizar historial</span>
               </button>
-              <button type="button" className="btn btn-ghost min-w-0 !px-3 !py-1.5 !text-xs" disabled={exportando !== null} onClick={() => void exportar('xlsx')}>
-                <FileSpreadsheet className="h-4 w-4 shrink-0" /> <span className="truncate">{exportando === 'xlsx' ? 'Exportando…' : 'Exportar Excel'}</span>
-              </button>
-              <button type="button" className="btn btn-ghost min-w-0 !px-3 !py-1.5 !text-xs" disabled={exportando !== null} onClick={() => void exportar('pdf')}>
-                <FileText className="h-4 w-4 shrink-0" /> <span className="truncate">{exportando === 'pdf' ? 'Exportando…' : 'Exportar PDF'}</span>
-              </button>
+              <ExportarReporte tipo="corte" desde={desde} hasta={hasta} avisar={setError} />
             </div>
           }
         >

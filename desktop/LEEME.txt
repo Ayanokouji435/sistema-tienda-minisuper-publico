@@ -1,12 +1,17 @@
-SISTEMA TIENDA MINISUPER 1.0.3 · APLICACIÓN DE ESCRITORIO
+SISTEMA TIENDA MINISUPER 1.0.4 · APLICACIÓN DE ESCRITORIO
 
 Instala Sistema Tienda MiniSuper con MiniSuper-Instalador.exe. El asistente muestra los
-componentes necesarios, permite elegir una carpeta y crea accesos en Escritorio
+componentes necesarios, elige la carpeta y crea accesos en Escritorio
 e Inicio. MiniSuper.exe queda dentro de esa carpeta y usa los archivos que lo
 acompañan.
 
-En una instalación nueva, el asistente prepara Docker Desktop y SQL Server,
-te pide el nombre y los logos de la tienda y permite crear la cuenta del dueño.
+Pulsa Instalar, conserva la conexión a internet y autoriza los permisos de Windows.
+Si la instalación pide reiniciar, vuelve a entrar con la misma cuenta de Windows.
+Conserva el archivo en su carpeta. Si no continúa solo, abre otra vez el instalador.
+El asistente prepara Docker Desktop y SQL Server. Revisa los avisos de Docker si aparecen.
+En una tienda nueva, escribe su nombre y crea la cuenta del dueño.
+Los logos y las cuentas de empleados son opcionales. Pulsa Guardar y terminar.
+Espera a que se compruebe la tienda y pulsa Finalizar para iniciar sesión.
 Si lo cierras antes de terminar, abre Sistema Tienda MiniSuper desde el Escritorio para continuar.
 En los siguientes arranques, el programa inicia Docker y SQL Server si hace falta.
 
@@ -16,6 +21,11 @@ derecho y elige «Anclar a la barra de tareas».
 Para compilar, consulta INSTALACION.md y ejecuta la tarea de VS Code
 «Sistema Tienda MiniSuper: Generar instalador de Windows» o desktop\build.bat.
 La salida se guarda en dist\instalador\MiniSuper-Instalador.exe.
+
+Para verificar una instalación configurada, cierra la caja y ejecuta
+MiniSuper.exe --comprobar. El programa actualiza el esquema pendiente,
+comprueba SQL Server, el servicio local y los archivos de la interfaz y sale.
+Si todo está disponible, devuelve el código 0. Revisa el registro si devuelve 1.
 
 El registro de arranque está en %TEMP%\mini_super_launcher.log. Conserva
 THIRD_PARTY_NOTICES.md junto con los archivos de la aplicación.

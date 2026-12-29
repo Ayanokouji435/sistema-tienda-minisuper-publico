@@ -7,9 +7,10 @@ import { dinero } from '../../utils/csv'
 import {
   formatearCantidad,
   importeLinea,
+  totalCarrito,
   normalizarPromocion,
-  promocionVacia,
   TIPOS_UNIDAD_COMPRA,
+  PRESENTACIONES,
   type ItemCarrito,
   type ProductoCarrito,
   type PromocionActiva,
@@ -28,6 +29,48 @@ function esCodigoEscaneable(texto: string): boolean {
   return compacto.length >= 5
 }
 
+function LecturaBascula({ maximo, aplicar }: { maximo?: number; aplicar: (gramos: number) => void }) {
+  const [activa, activar] = useState(false)
+  const [unidad, elegir] = useState('kg')
+  const [texto, leer] = useState('')
+  const [error, avisar] = useState('')
+
+  function cerrar() {
+    leer('')
+    avisar('')
+    activar(false)
+  }
+
+  function usarPeso() {
+    // Solo lecturas positivas terminadas. Rechazar pesos inestables y fracciones de gramo.
+    const captura = /^(?:ST,\s*(?:GS|NT),\s*)?\+?\s*(\d{1,9})(?:[.,](\d{1,3}))?\s*(kg|g)?$/i.exec(texto.trim())
+    if (!captura) return avisar('Revisa el peso y la unidad de la báscula.')
+    const milesimas = Number(captura[1]) * 1000 + Number((captura[2] || '').padEnd(3, '0'))
+    const gramos = (captura[3] || unidad).toLowerCase() === 'kg' ? milesimas : milesimas / 1000
+    if (!Number.isInteger(gramos) || gramos <= 0 || gramos > 2147483647) return avisar('El peso debe representar gramos enteros positivos.')
+    if (maximo !== undefined && gramos > maximo) return avisar('El peso supera las existencias disponibles.')
+    aplicar(gramos)
+    cerrar()
+  }
+
+  if (!activa) return <button type="button" className="btn btn-ghost !text-xs" onClick={() => activar(true)}>Leer báscula</button>
+  return <div className="w-full space-y-2 text-xs">
+    <p>Báscula USB en modo teclado. Si envía el peso sin unidad, elige la que usa el equipo.</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <select aria-label="Unidad sin sufijo" className="input !w-20" value={unidad} onChange={e => elegir(e.target.value)}>
+        <option>kg</option><option>g</option>
+      </select>
+      <input autoFocus aria-label="Peso de báscula" className="input !w-40" placeholder="0.625 kg" value={texto}
+        required maxLength={40} ref={campo => campo?.setCustomValidity('Aplica el peso o cancela la lectura antes de continuar.')}
+        onChange={e => { leer(e.target.value); avisar('') }}
+        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); usarPeso() } }} />
+      <button type="button" className="btn btn-primary" onClick={usarPeso}>Aplicar peso</button>
+      <button type="button" className="btn btn-ghost" onClick={cerrar}>Cancelar lectura</button>
+    </div>
+    {error && <p role="alert" className="text-rose-700">{error}</p>}
+  </div>
+}
+
 interface CartPanelProps {
   productos: ProductoCarrito[]
   cargando: boolean
@@ -37,15 +80,16 @@ interface CartPanelProps {
   onAgregar: (producto: ProductoCarrito) => void
   onCambiarCantidad: (idProducto: number, cantidad: number) => void
   onCambiarPrecio: (idProducto: number, precio: number) => void
-  onCambiarTipoUnidad: (idProducto: number, tipo: string) => void
+  onCambiarTipoUnidad: (idProducto: number, tipo: string, piezasPorUnidad: number) => void
   onQuitar: (idProducto: number) => void
   onVaciar: () => void
   /** El servidor recalcula el descuento; aquí solo se refleja en el carrito. */
-  onPromocion: (idProducto: number, promo: PromocionActiva) => void
+  onPromocion: (idProducto: number, promo: PromocionActiva | null) => void
   /** Opcional: recarga el catálogo después de un alta rápida. */
   onRecargarProductos?: () => void
   /** Cambia tras guardar: limpia la búsqueda y reenfoca el lector (like `_reset_capture_after_save`). */
   resetKey?: number
+  puntos?: number
 }
 
 export function CartPanel({
@@ -63,6 +107,7 @@ export function CartPanel({
   onPromocion,
   onRecargarProductos,
   resetKey = 0,
+  puntos = 0,
 }: CartPanelProps) {
   const auth = useAuthOpcional()
   const rol = String(auth?.user?.rol ?? '').trim().toUpperCase()
@@ -231,7 +276,7 @@ export function CartPanel({
         })
         .catch(() => {
           if (promosSolicitadas.current.get(item.idProducto) === clave) {
-            onPromocion(item.idProducto, promocionVacia())
+            onPromocion(item.idProducto, null)
           }
         })
     })
@@ -240,14 +285,10 @@ export function CartPanel({
     })
   }, [items, esCompra, onPromocion])
 
-  const total = items.reduce(
-    (suma, item) =>
-      suma + importeLinea(item.cantidad, item.unidadMedida, item.precio, item.descuentoAplicado, item.esGranel),
-    0,
-  )
+  const total = totalCarrito(items)
   const piezas = items
     .filter((item) => !item.esGranel)
-    .reduce((suma, item) => suma + item.cantidad, 0)
+    .reduce((suma, item) => suma + item.cantidad * item.piezasPorUnidad, 0)
   const gramos = items
     .filter((item) => item.esGranel)
     .reduce((suma, item) => suma + item.cantidad, 0)
@@ -373,6 +414,7 @@ export function CartPanel({
           <div className="scroll-thin mt-3 max-h-72 space-y-2 overflow-y-auto pr-1">
             {items.map((item) => {
               const excedeStock = !esCompra && item.cantidad > item.stock
+              const paquete = esCompra && !item.esGranel && PRESENTACIONES.includes(item.tipoUnidadCompra)
               const importe = importeLinea(
                 item.cantidad,
                 item.unidadMedida,
@@ -386,7 +428,7 @@ export function CartPanel({
                   ? `${item.promoValor}%`
                   : item.promoTipo === 'FIJO'
                     ? dinero(item.promoValor)
-                    : '—'
+                    : item.promoTipo.toLowerCase()
               return (
                 <div
                   key={item.idProducto}
@@ -437,7 +479,7 @@ export function CartPanel({
                         id={`cantidad-${item.idProducto}`}
                         type="number"
                         min="1"
-                        step={item.esGranel ? 50 : 1}
+                        step="1"
                         max={esCompra ? undefined : item.stock}
                         className="input !px-2 !py-1.5"
                         value={item.cantidad}
@@ -451,7 +493,7 @@ export function CartPanel({
                     </div>
                     <div>
                       <label className="label" htmlFor={`precio-${item.idProducto}`}>
-                        {esCompra ? 'Costo' : item.esGranel ? 'Precio/kg' : 'Precio'}
+                        {esCompra ? item.esGranel ? 'Costo/kg' : paquete ? 'Costo/' + item.tipoUnidadCompra : 'Costo' : item.esGranel ? 'Precio/kg' : 'Precio'}
                       </label>
                       <input
                         id={`precio-${item.idProducto}`}
@@ -460,9 +502,9 @@ export function CartPanel({
                         step="0.01"
                         className="input !px-2 !py-1.5"
                         value={item.precio}
-                        disabled={!esCompra && !puedeEditarPrecio}
+                        max={!esCompra && !puedeEditarPrecio ? productos.find(p => p.id === item.idProducto)?.precioVenta : undefined}
                         title={!esCompra && !puedeEditarPrecio
-                          ? 'Sólo el DUENO o un SUPERVISOR puede modificar el precio'
+                          ? 'Para aplicar un descuento necesitas el PIN de un supervisor'
                           : undefined}
                         onChange={(event) => onCambiarPrecio(item.idProducto, Number(event.target.value))}
                       />
@@ -474,7 +516,11 @@ export function CartPanel({
                           id={`unidad-${item.idProducto}`}
                           className="input !px-2 !py-1.5"
                           value={item.tipoUnidadCompra}
-                          onChange={(event) => onCambiarTipoUnidad(item.idProducto, event.target.value)}
+                          disabled={item.esGranel}
+                          onChange={(event) => {
+                            const tipo = event.target.value
+                            onCambiarTipoUnidad(item.idProducto, tipo, tipo === 'docena' ? 12 : PRESENTACIONES.includes(tipo) ? 0 : 1)
+                          }}
                         >
                           {TIPOS_UNIDAD_COMPRA.map((unidad) => (
                             <option key={unidad} value={unidad}>{unidad}</option>
@@ -491,6 +537,24 @@ export function CartPanel({
                     )}
                   </div>
 
+                  {paquete && <div className="mt-3 flex items-end gap-3">
+                    <label className="max-w-40"><span className="label">Piezas por {item.tipoUnidadCompra}</span>
+                      <input className="input" type="number" min={1} max={99999} step={1}
+                        disabled={item.tipoUnidadCompra === 'docena'} value={item.piezasPorUnidad || ''}
+                        onChange={e => onCambiarTipoUnidad(item.idProducto, item.tipoUnidadCompra, Number(e.target.value))} />
+                    </label>
+                    {item.piezasPorUnidad > 0 && <p className="text-sm">
+                      Entran {item.cantidad * item.piezasPorUnidad} piezas · {dinero(item.precio / item.piezasPorUnidad)} por pieza
+                    </p>}
+                  </div>}
+                  {esCompra && <div className="mt-3 grid grid-cols-2 gap-2">
+                    <label><span className="label">Lote (opcional)</span>
+                      <input name={'lote-' + item.idProducto} maxLength={60} className="input" />
+                    </label>
+                    <label><span className="label">Caducidad del lote</span>
+                      <input name={'caducidad-' + item.idProducto} type="date" className="input" />
+                    </label>
+                  </div>}
                   {/* "Importe" se muestra también en compras. */}
                   {esCompra && (
                     <p className="mt-2 text-right text-xs font-semibold text-brand-700">
@@ -504,6 +568,8 @@ export function CartPanel({
                       <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                         Atajos
                       </span>
+                      <LecturaBascula maximo={esCompra ? undefined : item.stock}
+                        aplicar={gramos => onCambiarCantidad(item.idProducto, gramos)} />
                       {ATAJOS_GRAMOS.map((atajo) => (
                         <button
                           key={atajo.gramos}
@@ -561,7 +627,7 @@ export function CartPanel({
             <p className="flex items-center gap-1.5 text-xs text-slate-500">
               <PackageSearch className="h-3.5 w-3.5" /> {resumenUnidades || '0 pzas'}
             </p>
-            <p className="text-xs font-semibold text-slate-600">Total del carrito</p>
+            <p className="text-xs font-semibold text-slate-600">{puntos ? 'Subtotal antes del monedero' : 'Total del carrito'}</p>
           </div>
           <span className="text-xl font-extrabold tabular-nums text-ink-900">{dinero(total)}</span>
         </div>

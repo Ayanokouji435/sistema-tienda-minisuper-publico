@@ -35,6 +35,7 @@ from PyQt5.QtWidgets import (
 )
 
 from backend.branding import leer_marca
+from backend.db import filas_como_dict
 from backend.formatos import (
     format_qty_value,
     format_table_cell_value,
@@ -182,19 +183,25 @@ def build_submenu_header(
     return wrap
 
 
-def selected_row_id(table: QTableWidget, data_key: str) -> int | None:
-    """Obtiene el identificador del registro actualmente seleccionado en una tabla Qt."""
-    sel = table.selectionModel().selectedRows() if table.selectionModel() else []
-    if not sel:
+def registro_seleccionado(table: QTableWidget):
+    modelo = table.selectionModel()
+    seleccion = modelo.selectedRows() if modelo else []
+    if not seleccion:
         return None
-    row_idx = sel[0].row()
-    data = getattr(table, "_data", [])
-    if 0 <= row_idx < len(data):
-        try:
-            return int(data[row_idx][data_key])
-        except Exception:
-            logger.exception("No se pudo obtener ID de la fila seleccionada")
-    return None
+    fila = seleccion[0].row()
+    datos = getattr(table, "_data", [])
+    return datos[fila] if 0 <= fila < len(datos) else None
+
+
+def selected_row_id(table: QTableWidget, data_key: str) -> int | None:
+    registro = registro_seleccionado(table)
+    if registro is None:
+        return None
+    try:
+        return int(registro[data_key])
+    except (TypeError, KeyError, ValueError):
+        logger.exception("No se pudo obtener ID de la fila seleccionada")
+        return None
 
 
 def apply_low_stock_alert(
@@ -555,6 +562,37 @@ class SearchableComboBox(QComboBox):
         dlg.exec_()
 
 
+def llenar_tabla(
+    table: QTableWidget, cols: list[str], rows, *, alertas=False, ocultar_internas=False
+):
+    """Formatea cada celda con la fila completa, incluso si hay columnas ocultas."""
+    indices = [i for i, col in enumerate(cols) if not ocultar_internas or not col.startswith("_")]
+    visibles = [cols[i] for i in indices]
+    actualizaba = table.updatesEnabled()
+    table.setUpdatesEnabled(False)
+    try:
+        table.setColumnCount(len(visibles))
+        table.setHorizontalHeaderLabels(pretty_cols(visibles))
+        table.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            datos = dict(zip(cols, row))
+            for c, indice in enumerate(indices):
+                texto = format_table_cell_value(cols[indice], row[indice], datos)
+                table.setItem(r, c, QTableWidgetItem(texto))
+            if alertas:
+                apply_low_stock_alert(table, visibles, r, [row[i] for i in indices])
+        table.resizeColumnsToContents()
+        table.horizontalHeader().setStretchLastSection(True)
+    finally:
+        table.setUpdatesEnabled(actualizaba)
+
+
+def llenar_tabla_seleccion(table: QTableWidget, cols: list[str], rows):
+    table._data = filas_como_dict(cols, rows)
+    table.clear()
+    llenar_tabla(table, cols, rows, alertas=True, ocultar_internas=True)
+
+
 class TableView(QWidget):
     """Componente reutilizable para tablas con filtros, renderizado y acciones configurables."""
 
@@ -602,7 +640,7 @@ class TableView(QWidget):
         self.search.clear()
         self.search.blockSignals(False)
         self.configure_action(None, None)
-        self._render_rows(rows)
+        llenar_tabla_seleccion(self.table, self._all_cols, rows)
 
     def configure_action(self, text: str | None, handler=None):
         self._action_handler = handler
@@ -616,33 +654,10 @@ class TableView(QWidget):
         if callable(self._action_handler):
             self._action_handler()
 
-    def _render_rows(self, rows: list[tuple[Any, ...]]):
-        cols = self._all_cols
-        self.table._data = [{cols[i]: row[i] for i in range(len(cols))} for row in rows]
-        visible = [(i, c) for i, c in enumerate(cols) if not c.startswith("_")]
-        visible_idx = [i for i, _ in visible]
-        visible_cols = [c for _, c in visible]
-
-        self.table.clear()
-        self.table.setColumnCount(len(visible_cols))
-        self.table.setHorizontalHeaderLabels(pretty_cols(visible_cols))
-        self.table.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            row_values = [row[i] for i in visible_idx]
-            row_map = {cols[i]: row[i] for i in range(len(cols))}
-            for c, src_idx in enumerate(visible_idx):
-                col = cols[src_idx]
-                val = row[src_idx]
-                shown = format_table_cell_value(col, val, row_map)
-                self.table.setItem(r, c, QTableWidgetItem(shown))
-            apply_low_stock_alert(self.table, visible_cols, r, row_values)
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setStretchLastSection(True)
-
     def _apply_filter(self):
         q = self.search.text().strip().lower()
         if not q:
-            self._render_rows(self._all_rows)
+            llenar_tabla_seleccion(self.table, self._all_cols, self._all_rows)
             return
 
         nombre_idxs = [i for i, c in enumerate(self._all_cols) if c.lower() == "nombre"]
@@ -656,7 +671,7 @@ class TableView(QWidget):
             filtered = [
                 row for row in self._all_rows if idx < len(row) and q in str(row[idx]).lower()
             ]
-        self._render_rows(filtered)
+        llenar_tabla_seleccion(self.table, self._all_cols, filtered)
 
 
 class RecordPickerDialog(QDialog):
@@ -701,36 +716,12 @@ class RecordPickerDialog(QDialog):
         btns.addWidget(self.btn_ok)
         layout.addLayout(btns)
 
-        self._render_rows(rows)
-
-    def _render_rows(self, rows: list[tuple[Any, ...]]):
-        self.table._data = [
-            {self._all_cols[i]: row[i] for i in range(len(self._all_cols))} for row in rows
-        ]
-        visible = [(i, c) for i, c in enumerate(self._all_cols) if not c.startswith("_")]
-        visible_idx = [i for i, _ in visible]
-        visible_cols = [c for _, c in visible]
-
-        self.table.clear()
-        self.table.setColumnCount(len(visible_cols))
-        self.table.setHorizontalHeaderLabels(pretty_cols(visible_cols))
-        self.table.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            row_values = [row[i] for i in visible_idx]
-            row_map = {self._all_cols[i]: row[i] for i in range(len(self._all_cols))}
-            for c, src_idx in enumerate(visible_idx):
-                col = self._all_cols[src_idx]
-                val = row[src_idx]
-                shown = format_table_cell_value(col, val, row_map)
-                self.table.setItem(r, c, QTableWidgetItem(shown))
-            apply_low_stock_alert(self.table, visible_cols, r, row_values)
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setStretchLastSection(True)
+        llenar_tabla_seleccion(self.table, self._all_cols, rows)
 
     def _apply_filter(self):
         q = self.search.text().strip().lower()
         if not q:
-            self._render_rows(self._all_rows)
+            llenar_tabla_seleccion(self.table, self._all_cols, self._all_rows)
             return
         visible_idx = [i for i, c in enumerate(self._all_cols) if not c.startswith("_")]
         filtered = []
@@ -738,15 +729,10 @@ class RecordPickerDialog(QDialog):
             blob = " ".join("" if row[i] is None else str(row[i]) for i in visible_idx).lower()
             if q in blob:
                 filtered.append(row)
-        self._render_rows(filtered)
+        llenar_tabla_seleccion(self.table, self._all_cols, filtered)
 
     def selected_record(self) -> dict[str, Any] | None:
-        sel = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
-        if not sel:
-            return None
-        idx = sel[0].row()
-        data = getattr(self.table, "_data", [])
-        return data[idx] if 0 <= idx < len(data) else None
+        return registro_seleccionado(self.table)
 
     def _accept_selected(self):
         if not self.selected_record():

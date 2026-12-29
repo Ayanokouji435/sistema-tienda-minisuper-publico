@@ -2,12 +2,32 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import pyodbc
+
+
+def numero_finito(valor: Any, mensaje: str, *, no_finito: str | None = None) -> Decimal:
+    if valor is None or isinstance(valor, bool):
+        raise ValueError(mensaje)
+    try:
+        numero = Decimal(str(valor))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(mensaje) from exc
+    if not numero.is_finite():
+        raise ValueError(no_finito or mensaje)
+    return numero
+
+
+def sql_listado(sql: str, completo: bool) -> str:
+    """Quita el límite inicial para las descargas y vistas con paginación local."""
+    if not completo:
+        return sql
+    return re.sub(r"^(\s*SELECT)\s+TOP\s+\d+\s+", r"\1 ", sql, count=1, flags=re.IGNORECASE)
 
 
 def json_safe(value: Any) -> Any:

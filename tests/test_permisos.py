@@ -16,7 +16,10 @@ from backend.schemas import RegisterRequest
 with patch.dict(os.environ, {"JWT_SECRET": uuid4().hex}):
     from backend import auth
     from backend.app import app
-    from backend.routers import catalogos_router, exportes_router, operaciones_router
+    from backend.routers import (
+        catalogos_router, exportes_router, historial_router, operaciones_router, respaldos_router,
+    )
+    from backend.routers.filtros import rango_fechas
 
 
 def perfil(rol, numero=1, **cambios):
@@ -46,6 +49,51 @@ class PermisosTest(unittest.TestCase):
             if not operacion.get("security")
         }
         self.assertEqual(sin_sesion, publicas)
+
+    def test_historial_compartido_conserva_permisos_por_ruta(self):
+        rutas = {ruta.path: ruta for ruta in historial_router.router.routes}
+        for tipo, clave, permiso in (
+            ("ventas", "id_venta", "puede_ver_ventas"),
+            ("compras", "id_compra", "puede_crear_compras"),
+        ):
+            for sufijo in ("", "/{" + clave + "}/detalle"):
+                with self.subTest(tipo=tipo, detalle=bool(sufijo)):
+                    caja = rutas[f"/api/{tipo}" + (sufijo or "/historial")]
+                    reporte = rutas[f"/api/reportes/{tipo}" + sufijo]
+                    self.assertIs(caja.endpoint, reporte.endpoint)
+                    autorizar = caja.dependencies[0].dependency
+                    empleado = perfil("CAJERO", **{permiso: True})
+                    self.assertIs(autorizar(empleado), empleado)
+                    for control, usuario in (
+                        (autorizar, {**empleado, permiso: False}),
+                        (reporte.dependencies[0].dependency, empleado),
+                    ):
+                        with self.assertRaises(HTTPException) as error:
+                            control(usuario)
+                        self.assertEqual(error.exception.status_code, 403)
+
+    def test_ambas_rutas_de_restauracion_exigen_confirmacion(self):
+        rutas = {ruta.path: ruta.endpoint for ruta in respaldos_router.router.routes}
+        datos = respaldos_router.RestaurarConfirmadoRequest(ruta="prueba.bak", password="incorrecta")
+        for nombre in ("restaurar", "restaurar-confirmado"):
+            with (
+                self.subTest(nombre=nombre),
+                patch.object(respaldos_router, "_ip_solicitud", return_value="127.0.0.1"),
+                patch.object(respaldos_router, "_confirmar_password_dueno", side_effect=HTTPException(403)),
+                patch.object(respaldos_router, "_restaurar_con_red") as restaurar,
+            ):
+                with self.assertRaises(HTTPException) as error:
+                    rutas[f"/api/respaldos/{nombre}"](datos, None, perfil("DUENO"))
+                self.assertEqual(error.exception.status_code, 403)
+                restaurar.assert_not_called()
+
+    def test_rango_fechas_permite_limites_abiertos_y_rechaza_fechas_invalidas(self):
+        self.assertEqual(rango_fechas("", " 2024-02-29 "), ("", "2024-02-29"))
+        self.assertEqual(rango_fechas("2024-01-01", ""), ("2024-01-01", ""))
+        for inicio, fin in (("2025-02-29", ""), ("", "invalida"), ("2025-02-02", "2025-02-01")):
+            with self.subTest(inicio=inicio, fin=fin), self.assertRaises(HTTPException) as error:
+                rango_fechas(inicio, fin)
+            self.assertEqual(error.exception.status_code, 400)
 
     def test_actualizar_acceso_caduca_la_sesion_anterior(self):
         usuario = perfil("CAJERO", usuario="caja", nombre="Caja")

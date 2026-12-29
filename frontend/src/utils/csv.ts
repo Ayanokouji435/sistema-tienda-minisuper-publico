@@ -1,4 +1,8 @@
+import { cantidadTabla as formatearCantidad, esGranelUnidad, formatCompactNumber } from './cantidades'
+import { formatFechaMX } from './fechas'
 import type { CellValue, TableData } from '../types'
+
+export { formatFechaMX, formatearCantidad, formatCompactNumber }
 
 /** Utilidades de presentación y exportación de tablas. */
 
@@ -27,6 +31,15 @@ const PRETTY_HEADERS: Record<string, string> = {
   hora: 'Hora',
   total: 'Total',
   pago_recibido: 'Pagó con',
+  efectivo: 'Efectivo',
+  electronico: 'Pago electrónico',
+  credito: 'Ajuste de crédito',
+  comision: 'Comisión',
+  deposito: 'Depósito',
+  limite: 'Límite',
+  reembolsado: 'Reembolsado',
+  costo_perdida: 'Pérdida estimada',
+  ventas_30_dias: 'Ventas en 30 días',
   cambio: 'Cambio',
   estado: 'Estado',
   metodo_pago: 'Método de pago',
@@ -62,6 +75,11 @@ const PRETTY_HEADERS: Record<string, string> = {
   total_sistema: 'Total sistema',
   total_fisico: 'Total físico',
   folio: 'N°',
+  id: 'ID',
+  id_ajuste: 'ID ajuste',
+  numero_factura: 'N.º de factura',
+  puede_exportar_reportes: 'Exportar reportes',
+  puede_ajustar_inventario: 'Ajustar inventario',
   _id_venta_real: 'Folio de venta',
   _id_compra_real: 'Folio de compra',
   precio: 'Precio',
@@ -95,7 +113,9 @@ const COLUMNAS_CANTIDAD = new Set([
 const COLUMNAS_DINERO = new Set([
   'monto', 'total', 'importe', 'precio', 'precio_compra', 'precio_venta',
   'costo', 'costo_promedio', 'valor', 'ticket_promedio', 'utilidad',
-  'descuento', 'ahorro', 'pago_recibido', 'cambio', 'total_sistema',
+  'descuento', 'ahorro', 'pago_recibido', 'cambio', 'total_sistema', 'efectivo', 'electronico', 'reembolsado', 'costo_perdida',
+  'credito', 'saldo', 'limite', 'comision', 'deposito', 'importe',
+  'catalogo', 'aplicado',
   'total_fisico', 'diferencia', 'subtotal', 'valor_descuento', 'pago_con',
 ])
 
@@ -103,8 +123,6 @@ const COLUMNAS_FECHA = new Set([
   'fecha', 'fecha_inicio', 'fecha_fin', 'creado_en', 'actualizado_en', 'dia',
   'fecha_compra', 'fecha_venta', 'fecha_corte', 'fecha_movimiento',
 ])
-
-const UNIDADES_DECIMALES = new Set(['kg', 'kilogramo', 'kilogramos', 'litro', 'litros', 'l'])
 
 /** Convierte un nombre técnico en una etiqueta legible. */
 export function prettyColumnName(col: string): string {
@@ -117,59 +135,6 @@ export function prettyColumnName(col: string): string {
   return nombre
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (letra) => letra.toUpperCase())
-}
-
-/** Convierte fechas ISO (o Date) al formato mexicano dd/MM/yyyy [HH:mm]. */
-export function formatFechaMX(value: unknown): string {
-  if (value === null || value === undefined || value === '') return ''
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) return ''
-    const pad = (n: number) => String(n).padStart(2, '0')
-    const base = `${pad(value.getDate())}/${pad(value.getMonth() + 1)}/${value.getFullYear()}`
-    const conHora = value.getHours() !== 0 || value.getMinutes() !== 0
-    return conHora ? `${base} ${pad(value.getHours())}:${pad(value.getMinutes())}` : base
-  }
-  const texto = String(value).trim()
-  const coincidencia = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}))?/.exec(texto)
-  if (coincidencia) {
-    const [, anio, mes, dia, hora] = coincidencia
-    return `${dia}/${mes}/${anio}${hora ? ` ${hora}` : ''}`
-  }
-  return texto
-}
-
-/** Quita ruido visual a números enteros o decimales compactos. */
-export function formatCompactNumber(value: unknown): string {
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'boolean') return value ? 'Sí' : 'No'
-  let numero: number
-  if (typeof value === 'number') {
-    numero = value
-  } else {
-    const texto = String(value).trim()
-    if (!texto) return ''
-    if (/[a-zA-Z$%:/]/.test(texto)) return String(value)
-    numero = Number(texto.replace(/,/g, ''))
-  }
-  if (!Number.isFinite(numero)) return String(value)
-  const redondeado = Math.round(numero * 100) / 100
-  if (Math.abs(redondeado - Math.round(redondeado)) < 1e-9) return String(Math.round(redondeado))
-  return redondeado.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
-}
-
-/** Formatea cantidades; el granel se muestra en gramos o kg. */
-export function formatearCantidad(value: unknown, unidad?: unknown): string {
-  const unidadL = String(unidad ?? '').trim().toLowerCase()
-  const numero = Number(value)
-  const seguro = Number.isFinite(numero) ? numero : 0
-  if (unidadL === 'granel') {
-    const gramos = Math.round(seguro)
-    if (gramos >= 1000 && gramos % 1000 === 0) return `${gramos / 1000} kg`
-    if (gramos >= 1000) return `${gramos / 1000} kg`
-    return `${gramos.toLocaleString('es-MX')} g`
-  }
-  if (UNIDADES_DECIMALES.has(unidadL)) return formatCompactNumber(seguro)
-  return formatCompactNumber(Math.round(seguro))
 }
 
 function displayValue(col: string, value: unknown): string {
@@ -267,9 +232,7 @@ export function sanitizarFormulaCsv(valor: unknown): string {
   return texto
 }
 
-export function descargarCsv(data: TableData, nombre: string): void {
-  const contextoPorFila = data.rows.map((fila) => contextoFila(data.columns, fila))
-
+export function contenidoCsv(data: TableData): string {
   // Los saltos de línea se reemplazan por espacios antes de exportar.
   const escapar = (valor: unknown) => {
     const texto = sanitizarFormulaCsv(
@@ -278,18 +241,30 @@ export function descargarCsv(data: TableData, nombre: string): void {
     return `"${texto}"`
   }
 
+  const campos = data.columns.map((nombre, i) => ({ nombre, i }))
+    .filter(({ nombre, i }) => nombre !== 'estado' || data.rows.some((fila) => fila[i] != null))
+  const unidad = data.columns.indexOf('unidad_medida')
   const lineas = [
-    data.columns.map((columna) => escapar(prettyColumnName(columna))).join(','),
-    ...data.rows.map((fila, indiceFila) =>
-      data.columns
-        .map((columna, indiceColumna) =>
-          escapar(formatearCelda(columna, fila[indiceColumna], contextoPorFila[indiceFila])),
-        )
-        .join(','),
-    ),
+    campos.map(({ nombre }) => escapar(prettyColumnName(nombre))).join(','),
+    ...data.rows.map((fila) => {
+      const granel = esGranelUnidad(fila[unidad])
+      return campos.map(({ nombre: columna, i }) => {
+        const valor = fila[i]
+        if (granel && columna === 'unidad_medida') return escapar('kg')
+        if (COLUMNAS_CANTIDAD.has(columna) && valor != null && valor !== '') {
+          return escapar(granel ? Number(valor) / 1000 : valor)
+        }
+        if (typeof valor === 'number' && COLUMNAS_DINERO.has(columna)) return escapar(valor)
+        if (columna.startsWith('puede_') && valor != null) return escapar(valor ? 'Sí' : 'No')
+        return escapar(formatearCelda(columna, valor))
+      }).join(',')
+    }),
   ]
+  return `\ufeff${lineas.join('\r\n')}`
+}
 
-  const blob = new Blob([`\ufeff${lineas.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' })
+export function descargarCsv(data: TableData, nombre: string): void {
+  const blob = new Blob([contenidoCsv(data)], { type: 'text/csv;charset=utf-8;' })
   descargarBlob(blob, `${nombre}.csv`)
 }
 
@@ -307,7 +282,7 @@ export function descargarBlob(blob: Blob, nombre: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export const dinero = (valor: unknown) => formatearDinero(valor)
+export { formatearDinero as dinero }
 
 export const numero = (valor: unknown) =>
   new Intl.NumberFormat('es-MX', { maximumFractionDigits: 2 }).format(Number(valor) || 0)

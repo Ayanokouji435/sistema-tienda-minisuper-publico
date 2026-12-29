@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
@@ -104,11 +106,38 @@ class TiendaTest(unittest.TestCase):
             self.assertIsNone(impresion.elegir_impresora([], ""))
 
     def test_tarea_usa_lanzador_y_respeta_nombre(self):
-        with patch.dict(os.environ, {"BACKUP_TASK_NAME": "Tienda"}):
+        with TemporaryDirectory() as tmp, patch.object(respaldos, "RESPALDOS_BD_DIR", tmp), patch.dict(os.environ, {"BACKUP_TASK_NAME": "Tienda"}):
             tarea = respaldos.configuracion_tarea()
         self.assertEqual(tarea["nombre"], "Tienda")
         self.assertTrue(tarea["comando"].startswith(f'"{sys.executable}"'))
         self.assertTrue(tarea["comando"].endswith('main.py" --backup-auto'))
+
+    def test_tarea_diaria_sin_dia_semanal_y_copia_verificada(self):
+        with TemporaryDirectory() as tmp, patch.object(respaldos, "RESPALDOS_BD_DIR", tmp):
+            ruta = Path(tmp) / "prueba.bak"
+            ruta.write_bytes(b"contenido-simulado")
+            destino = Path(tmp) / "disco"
+            destino.mkdir()
+            tarea = respaldos.configuracion_tarea("DAILY", "20:45", str(destino))
+            with patch.object(subprocess, "run", return_value=Mock(returncode=0)) as programa:
+                respaldos._instalar_en_windows(tarea)
+            args = programa.call_args.args[0]
+            self.assertNotIn("/D", args)
+            self.assertIn("DAILY", args)
+            self.assertIn("20:45", args)
+            local = dict(ruta=str(ruta), nombre=ruta.name, tamano_bytes=ruta.stat().st_size)
+            with (
+                patch.object(respaldos, "configuracion_tarea", return_value=tarea),
+                patch.object(respaldos, "_crear_respaldo_bd", return_value=local),
+                patch.object(respaldos, "registrar_historial_respaldo_bd") as bitacora,
+            ):
+                resultado = respaldos.crear_respaldo_automatico_bd()
+                self.assertEqual(Path(resultado["externa"]).read_bytes(), ruta.read_bytes())
+                tarea["externa"] = str(Path(tmp) / "desconectado")
+                with self.assertRaises(RuntimeError):
+                    respaldos.crear_respaldo_automatico_bd()
+                self.assertTrue(ruta.is_file())
+                self.assertEqual(bitacora.call_args.args[2], "ERROR")
 
     def test_lectura_termina_transaccion_antes_de_reutilizar(self):
         conn = Mock()
@@ -144,6 +173,11 @@ class OperacionesSQLTest(unittest.TestCase):
                 "SELECT TOP 1 id_empleado FROM empleado WHERE rol='DUENO'"
             ).fetchval()
             cliente = cur.execute("SELECT TOP 1 id_cliente FROM cliente").fetchval()
+            cur.execute(
+                "IF NOT EXISTS (SELECT 1 FROM dbo.turno_caja WHERE id_empleado=? AND cierre IS NULL) "
+                "INSERT dbo.turno_caja(id_empleado,apertura,fondo) VALUES (?,SYSDATETIME(),0)",
+                empleado, empleado,
+            )
             nombre = uuid4().hex
             proveedor = cur.execute(
                 "INSERT proveedor(nombre) OUTPUT INSERTED.id_proveedor VALUES (?)", nombre

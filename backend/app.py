@@ -15,22 +15,30 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db
+from . import autorizaciones, db
 from .auth import SESSION_COOKIE
 from .bootstrap import lifespan
 from .routers import (
+    abasto_router,
     auth_router,
     catalogos_router,
+    cfdi_router,
     clientes_router,
     config_router,
     dashboard_router,
+    devoluciones_router,
     exportes_router,
     facturas_router,
+    finanzas_router,
     impresion_router,
+    importacion_router,
+    historial_router,
     operaciones_router,
     reportes_router,
     respaldos_router,
     salud_router,
+    sucursales_router,
+    turnos_router,
     ventas_write_router,
 )
 
@@ -39,7 +47,7 @@ _DOCS_ACTIVOS = (os.getenv("ENABLE_API_DOCS") or "").strip().lower() in {"1", "t
 app = FastAPI(
     title="Sistema Tienda API",
     description="API de la migracion de interfaz a React",
-    version="1.0.3",
+    version="1.0.4",
     lifespan=lifespan,
     # Swagger y OpenAPI no se publican en la instalacion de escritorio.
     docs_url="/docs" if _DOCS_ACTIVOS else None,
@@ -107,19 +115,28 @@ async def seguridad_http(request: Request, call_next):
 
 
 for router in (
+    abasto_router.router,
+    autorizaciones.router,
     auth_router.router,
     catalogos_router.router,
+    cfdi_router.router,
     clientes_router.router,
     config_router.router,
     config_router.identidad_router,
     dashboard_router.router,
+    devoluciones_router.router,
     exportes_router.router,
     facturas_router.router,
+    finanzas_router.router,
     impresion_router.router,
+    importacion_router.router,
+    historial_router.router,
     operaciones_router.router,
     reportes_router.router,
     respaldos_router.router,
     salud_router.router,
+    sucursales_router.router,
+    turnos_router.router,
     ventas_write_router.router,
 ):
     app.include_router(router)

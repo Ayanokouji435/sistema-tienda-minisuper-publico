@@ -1,20 +1,18 @@
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any
 
 from PyQt5.QtCore import QDate
 
+from backend import sql_comun
 from backend.db import (
     execute,
-    fetchall,
     fetchone,
     sql_cursor,
 )
 from backend.formatos import safe_int
+from .comun import abrir_formulario, opciones
 from desktop.qt.dialogos import (
-    friendly_db_error_message,
-    show_error,
     show_warn,
 )
 
@@ -22,17 +20,12 @@ if TYPE_CHECKING:
     from desktop.qt.admin import AdminPanel
 
 
-logger = logging.getLogger(__name__)
-
-
 def _load_product_items() -> list[tuple[str, Any]]:
-    _, rows = fetchall(
-        "SELECT id_producto, nombre FROM dbo.producto WHERE activo=1 AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0 ORDER BY nombre;"
+    return opciones(
+        "SELECT id_producto, nombre FROM dbo.producto WHERE activo=1 "
+        "AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0 ORDER BY nombre;",
+        "— Selecciona producto —", obligatorio=True, mostrar_id=True,
     )
-    items = [("— Selecciona producto —", None)]
-    for r in rows:
-        items.append((f"{r[1]} (ID {r[0]})", int(r[0])))
-    return items
 
 
 def _guardar_promocion(vals: dict[str, Any], pid: int | None = None):
@@ -63,7 +56,7 @@ def _guardar_promocion(vals: dict[str, Any], pid: int | None = None):
             )
             if cur.rowcount != 1:
                 raise ValueError("La promoción ya no está disponible.")
-            cur.execute("DELETE FROM dbo.promocion_detalle WHERE id_promocion=?;", (pid,))
+            cur.execute(sql_comun.BORRAR_DETALLE_PROMOCION, (pid,))
         if vals["aplica_todos"]:
             cur.execute(
                 "INSERT dbo.promocion_detalle (id_promocion, id_producto, cantidad_min) "
@@ -106,35 +99,26 @@ def promocion(panel: AdminPanel, mode: str):
         panel.form_view.add_spinint("cantidad_min", "Cantidad mínima:", default=1, minv=1)
 
         def on_save(vals):
-            try:
-                nombre = vals["nombre"].strip()
-                if nombre == "":
-                    show_warn(panel, "Dato faltante", "El nombre es obligatorio.")
-                    return
-                existe = fetchone(
-                    "SELECT 1 FROM dbo.promocion WHERE nombre=? AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;",
-                    (nombre,),
+            nombre = vals["nombre"].strip()
+            if nombre == "":
+                show_warn(panel, "Dato faltante", "El nombre es obligatorio.")
+                return
+            existe = fetchone(
+                "SELECT 1 FROM dbo.promocion WHERE nombre=? AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;",
+                (nombre,),
+            )
+            if existe:
+                show_warn(
+                    panel,
+                    "Registro existente",
+                    "El nombre ingresado no es válido porque ya existe.",
                 )
-                if existe:
-                    show_warn(
-                        panel,
-                        "Registro existente",
-                        "El nombre ingresado no es válido porque ya existe.",
-                    )
-                    return
-                _guardar_promocion(vals)
-                panel.status.info("Promoción creada.")
-                panel.menu_action("Ver Promociones")
-            except Exception as e:
-                logger.exception("Error al guardar en promociones")
-                msg = friendly_db_error_message(e)
-                if msg:
-                    show_warn(panel, "Operación no permitida", msg)
-                else:
-                    show_error(panel, "Error ❌", str(e))
+                return
+            _guardar_promocion(vals)
+            panel.status.info("Promoción creada.")
+            panel.menu_action("Ver Promociones")
 
-        panel.form_view.set_handlers(on_save, lambda: panel.stack.setCurrentIndex(0))
-        panel.stack.setCurrentWidget(panel.form_view)
+        abrir_formulario(panel, on_save)
         return
 
     record = panel._pick_record_from_query(
@@ -171,11 +155,11 @@ def promocion(panel: AdminPanel, mode: str):
         return
 
     det = fetchone(
-        "SELECT TOP 1 id_producto, cantidad_min FROM dbo.promocion_detalle WHERE id_promocion=? ORDER BY id_producto;",
+        sql_comun.PRIMER_DETALLE_PROMOCION,
         (pid,),
     )
     cuenta_row = fetchone(
-        "SELECT COUNT(*) FROM dbo.promocion_detalle WHERE id_promocion=?;", (pid,)
+        sql_comun.CONTAR_DETALLES_PROMOCION, (pid,)
     )
     cuenta = safe_int(cuenta_row[0] if cuenta_row else 0)
     aplica_todos = bool(cuenta and cuenta > 1)
@@ -208,17 +192,8 @@ def promocion(panel: AdminPanel, mode: str):
     )
 
     def on_save(vals):
-        try:
-            _guardar_promocion(vals, pid)
-            panel.status.info("Promoción editada.")
-            panel.menu_action("Ver Promociones")
-        except Exception as e:
-            logger.exception("Error al guardar en promociones")
-            msg = friendly_db_error_message(e)
-            if msg:
-                show_warn(panel, "Operación no permitida", msg)
-            else:
-                show_error(panel, "Error ❌", str(e))
+        _guardar_promocion(vals, pid)
+        panel.status.info("Promoción editada.")
+        panel.menu_action("Ver Promociones")
 
-    panel.form_view.set_handlers(on_save, lambda: panel.stack.setCurrentIndex(0))
-    panel.stack.setCurrentWidget(panel.form_view)
+    abrir_formulario(panel, on_save)

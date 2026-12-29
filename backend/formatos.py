@@ -5,6 +5,9 @@ from typing import Any
 
 PRETTY_HEADERS = {
     "id_producto": "Clave de producto",
+    "numero_factura": "N.º de factura",
+    "id_corte": "Folio",
+    "id_ajuste": "ID ajuste",
     "nombre": "Nombre",
     "codigo_barras": "Código de barras",
     "marca": "Marca",
@@ -30,6 +33,14 @@ PRETTY_HEADERS = {
     "cambio": "Cambio",
     "estado": "Estado",
     "metodo_pago": "Método de pago",
+    "efectivo": "Efectivo",
+    "credito": "Ajuste de crédito",
+    "limite": "Límite",
+    "comision": "Comisión",
+    "deposito": "Depósito",
+    "electronico": "Pago electrónico",
+    "referencia_pago": "Referencia de pago",
+    "canal_cobro": "Canal de cobro",
     "cliente": "Cliente",
     "empleado": "Empleado",
     "id_compra": "ID Compra",
@@ -142,10 +153,7 @@ def is_decimal_unit(unit: str | None) -> bool:
 
 def is_granel_product(prod: dict[str, Any] | None) -> bool:
     """Determina si un producto se maneja como granel."""
-    if not prod:
-        return False
-    unidad = str(prod.get("unidad_medida") or "").strip().lower()
-    return unidad == "granel"
+    return is_granel_unit(prod.get("unidad_medida") if prod else None)
 
 
 def is_granel_unit(unit: str | None) -> bool:
@@ -218,9 +226,7 @@ def format_qty_value(qty: Any, unit: str | None) -> str:
     return f"{safe_int(q)}"
 
 
-def format_stock_value(stock: Any, unit: str | None) -> str:
-    """Da formato legible a existencias de inventario."""
-    return format_qty_value(stock, unit)
+format_stock_value = format_qty_value
 
 
 _DATE_COLS_MX = {
@@ -258,6 +264,13 @@ def format_fecha_mx(value: Any) -> str:
         base = f"{m.group(3)}/{m.group(2)}/{m.group(1)}"
         return f"{base} {m.group(4)}" if m.group(4) else base
     return s
+
+
+def fecha_mx_segura(valor: Any) -> str:
+    try:
+        return format_fecha_mx(valor)
+    except Exception:  # noqa: BLE001
+        return str(valor or "")
 
 
 def format_table_cell_value(col: str, value: Any, row_data: dict[str, Any] | None = None) -> str:

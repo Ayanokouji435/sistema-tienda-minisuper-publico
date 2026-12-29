@@ -1,4 +1,7 @@
-#define Version "1.0.3"
+#define Version "1.0.4"
+#ifndef CarpetaApp
+  #define CarpetaApp "..\dist\MiniSuper"
+#endif
 
 [Setup]
 SetupIconFile=tienda.ico
@@ -12,7 +15,8 @@ VersionInfoProductTextVersion={#Version}
 DefaultDirName={localappdata}\Programs\Sistema Tienda MiniSuper
 DefaultGroupName=Sistema Tienda MiniSuper
 DisableProgramGroupPage=yes
-DisableDirPage=no
+DisableDirPage=yes
+DisableReadyPage=no
 PrivilegesRequired=lowest
 MinVersion=10.0.19045
 ArchitecturesAllowed=x64compatible
@@ -28,7 +32,7 @@ WizardStyle=modern
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Files]
-Source: "..\dist\MiniSuper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#CarpetaApp}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\manual\Manual_Usuario_MiniSuper.pdf"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
@@ -44,88 +48,67 @@ Name: "{userdesktop}\Sistema Tienda MiniSuper"; Filename: "{app}\MiniSuper.exe";
 Name: "{userprograms}\Sistema Tienda MiniSuper"; Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; AppUserModelID: "MiniSuper.Desktop"
 
 [Run]
-Filename: "{app}\MiniSuper.exe"; Parameters: "--configurar"; WorkingDir: "{app}"; StatusMsg: "Configura la tienda, el dueño y los empleados en la ventana de Sistema Tienda MiniSuper."; Flags: waituntilterminated skipifsilent; Check: FaltaConfigurar
-Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; Description: "Abrir Sistema Tienda MiniSuper"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; Description: "Abrir Sistema Tienda MiniSuper"; Flags: nowait postinstall skipifsilent; Check: TiendaLista
 
 [Messages]
-FinishedLabel=Sistema Tienda MiniSuper ya está instalado. Si dejaste pendiente la configuración, podrás continuar al abrirlo desde el Escritorio o Inicio. El dueño puede cambiar el nombre y los logotipos desde Identidad de la tienda.
+ReadyLabel1=Todo listo para preparar tu caja
+ReadyLabel2a=Pulsa Instalar para descargar los componentes necesarios y preparar MiniSuper. Mantén la conexión a internet y acepta los permisos de Windows cuando se soliciten.
+FinishedLabel=Tu tienda está lista. Pulsa Finalizar para abrir la caja e inicia sesión con tu usuario y contraseña.
 
 [Code]
-function FaltaConfigurar: Boolean;
+var
+  Verificada, Pendiente: Boolean;
+
+#include "requisitos.iss"
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo,
+  MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
-  Result := not FileExists(ExpandConstant('{localappdata}\MiniSuper\Datos\configurado-0005'));
+  Result := 'MiniSuper instalará los componentes que falten de Microsoft y Docker Desktop. ' +
+    'Es posible que Windows pida reiniciar la computadora.' + NewLine + NewLine +
+    'Si es una tienda nueva, ten a mano su nombre y elige un usuario y una contraseña para el dueño. ' +
+    'Los logos y los empleados son opcionales.' + NewLine + NewLine +
+    'Si ya usas MiniSuper, se conservarán tus cuentas y datos.' + NewLine + NewLine +
+    'Al instalar aceptas las condiciones de los componentes de Microsoft necesarios para la caja.';
 end;
 
-function DetectWebView(Root: Integer): Boolean;
-var
-  Version: String;
+function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := RegQueryStringValue(Root,
-    'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-    'pv', Version) and (Version <> '') and (Version <> '0.0.0.0');
+  Result := (PageID = wpReady) and (ExpandConstant('{param:REANUDAR|0}') = '1');
 end;
 
-function InstallPackage(const Id, Name: String; var NeedsRestart: Boolean): String;
-var
-  Winget: String;
-  Code: Integer;
+function TiendaLista: Boolean;
 begin
-  Result := '';
-  WizardForm.PreparingLabel.Caption := 'Instalando ' + Name + '…';
-  WizardForm.PreparingLabel.Update;
-  Winget := ExpandConstant('{localappdata}\Microsoft\WindowsApps\winget.exe');
-  if not Exec(Winget, 'install --exact --source winget --id ' + Id +
-    ' --accept-package-agreements --accept-source-agreements --disable-interactivity',
-    '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
-    Result := 'No se encontró WinGet. Actualiza Instalador de aplicaciones desde Microsoft Store y vuelve a ejecutar el instalador.'
-  else if Code = 3010 then
-  begin
-    NeedsRestart := True;
-    Result := 'Reinicia Windows para terminar de instalar ' + Name + ' y después ejecuta de nuevo el instalador.';
-  end
-  else if Code <> 0 then
-    Result := 'No se pudo instalar ' + Name + ' (código ' + IntToStr(Code) +
-      '). Instálalo desde su sitio oficial y vuelve a ejecutar el instalador.';
+  Result := Verificada;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Wsl: String;
-  Code: Integer;
-  Driver: String;
+  Codigo: Integer;
+  Ejecutado: Boolean;
 begin
-  Result := '';
-  if not RegQueryStringValue(HKLM64, 'SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers',
-    'ODBC Driver 18 for SQL Server', Driver) then
-    Result := InstallPackage('Microsoft.msodbcsql.18', 'Microsoft ODBC Driver 18', NeedsRestart);
-  if Result <> '' then Exit;
+  if (CurStep <> ssPostInstall) or WizardSilent then Exit;
+  repeat
+    WizardForm.StatusLabel.Caption := 'Preparando y comprobando tu tienda…';
+    WizardForm.FilenameLabel.Caption := 'Si se abre el asistente, completa los datos de tu tienda.';
+    Ejecutado := Exec(ExpandConstant('{app}\MiniSuper.exe'), '--configurar',
+      ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Codigo);
+    Verificada := Ejecutado and (Codigo = 0);
+    Pendiente := Ejecutado and (Codigo = 2);
+    if Verificada or Pendiente then Exit;
+    Log(Format('Error al comprobar MiniSuper (%d)', [Codigo]));
+  until MsgBox('La caja no pudo iniciar. Cierra otras ventanas de MiniSuper y revisa los avisos de Docker Desktop. ' +
+    'Pulsa Reintentar para comprobarla otra vez o Cancelar para terminar más tarde.',
+    mbError, MB_RETRYCANCEL) <> IDRETRY;
+end;
 
-  if not (DetectWebView(HKLM32) or DetectWebView(HKCU)) then
-    Result := InstallPackage('Microsoft.EdgeWebView2Runtime', 'Microsoft Edge WebView2', NeedsRestart);
-  if Result <> '' then Exit;
-
-  Wsl := ExpandConstant('{sys}\wsl.exe');
-  if not Exec(Wsl, '--status', '', SW_HIDE, ewWaitUntilTerminated, Code) then
-  begin
-    Result := 'Windows no pudo ejecutar WSL. Comprueba Windows Update y vuelve a intentarlo.';
-    Exit;
-  end;
-  if Code <> 0 then
-  begin
-    WizardForm.PreparingLabel.Caption := 'Configurando WSL 2…';
-    WizardForm.PreparingLabel.Update;
-    if not ShellExec('runas', Wsl, '--install --no-distribution', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code)
-       or ((Code <> 0) and (Code <> 3010)) then
-      Result := 'No se pudo activar WSL 2. Actívalo y vuelve a ejecutar el instalador.'
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and not Verificada then begin
+    WizardForm.FinishedHeadingLabel.Caption := 'Queda un paso pendiente';
+    if Pendiente then
+      WizardForm.FinishedLabel.Caption := 'Abre Sistema Tienda MiniSuper desde el Escritorio para terminar de registrar tu tienda y tu cuenta.'
     else
-    begin
-      NeedsRestart := True;
-      Result := 'Reinicia Windows para terminar de activar WSL 2 y ejecuta de nuevo el instalador.';
-    end;
-    Exit;
+      WizardForm.FinishedLabel.Caption := 'Se copiaron los archivos, pero la caja no pasó la comprobación. Abre Sistema Tienda MiniSuper desde el Escritorio para volver a intentarlo.';
   end;
-
-  if not (FileExists(ExpandConstant('{pf64}\Docker\Docker\Docker Desktop.exe')) or
-          FileExists(ExpandConstant('{localappdata}\Programs\DockerDesktop\Docker Desktop.exe'))) then
-    Result := InstallPackage('Docker.DockerDesktop', 'Docker Desktop', NeedsRestart);
 end;

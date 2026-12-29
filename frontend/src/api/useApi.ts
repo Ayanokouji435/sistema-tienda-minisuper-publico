@@ -7,6 +7,7 @@ interface ApiState<T> {
   error: string
   loading: boolean
   reload: () => void
+  refresh: () => void
 }
 
 /**
@@ -25,6 +26,11 @@ export function useApi<T>(url: string | null): ApiState<T> {
   const ultimaLectura = useRef<string | null>(null)
 
   const reload = useCallback(() => setVersion((value) => value + 1), [])
+  const refresh = useCallback(() => {
+    setData(null)
+    setLoading(true)
+    reload()
+  }, [reload])
 
   useEffect(() => {
     if (!url) {
@@ -72,5 +78,5 @@ export function useApi<T>(url: string | null): ApiState<T> {
     }
   }, [url, version, sinConexion])
 
-  return { data, error, loading, reload }
+  return { data, error, loading, reload, refresh }
 }

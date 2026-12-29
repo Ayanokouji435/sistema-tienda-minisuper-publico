@@ -30,6 +30,7 @@ from dotenv import load_dotenv
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.migrar import aplicadas
 from backend.roles import CAMPOS, ROLES_PREDEFINIDOS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,10 +90,7 @@ def _validar_esquema(cur: pyodbc.Cursor) -> None:
             + "). Ejecuta primero sql/233.sql y las migraciones."
         )
 
-    versiones = {
-        str(fila[0]).strip()
-        for fila in cur.execute("SELECT version FROM dbo.schema_migrations;").fetchall()
-    }
+    versiones = {str(version).strip() for version in aplicadas(cur)}
     if not MIGRACIONES_REQUERIDAS.issubset(versiones):
         raise SystemExit(
             "Faltan migraciones de seguridad. Ejecuta:\n"

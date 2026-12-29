@@ -201,3 +201,14 @@ def autorizar(parent, empleado: int, *acciones: str, precio_libre: bool = False)
         return True
     show_warn(parent, "Acceso restringido", "No tienes permiso para esta operación.")
     return False
+
+
+def cerrar_sesion(panel, perfil, *_):
+    if not confirm_action(panel, "cerrar sesión"):
+        return
+    logger.info("Cierre de sesión %s ID=%s", perfil, panel.id_empleado)
+    panel.close()
+    from .acceso import LoginWindow
+
+    panel.login_win = LoginWindow()
+    panel.login_win.show()

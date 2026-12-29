@@ -1,3 +1,6 @@
+import { useCierreModal } from './useCierreModal'
+import { fechaLegacyAIso } from '../../utils/fechas'
+export { fechaLegacyAIso } from '../../utils/fechas'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { AlertCircle, Search, Trash2, X } from 'lucide-react'
 import { errorMessage } from '../../api/client'
@@ -30,8 +33,6 @@ function textoValor(valor: ValorCampo | undefined): string {
   return String(valor)
 }
 
-const FECHA_LEGACY = /^(\d{2})\/(\d{2})\/(\d{4})$/
-
 /** ISO (yyyy-MM-dd) -> dd/MM/yyyy. */
 export function isoAFechaLegacy(valor: ValorCampo | undefined): string {
   const texto = textoValor(valor).trim()
@@ -39,25 +40,6 @@ export function isoAFechaLegacy(valor: ValorCampo | undefined): string {
   return coincidencia
     ? `${coincidencia[3]}/${coincidencia[2]}/${coincidencia[1]}`
     : texto
-}
-
-/** Valida dd/MM/yyyy (fecha real) y devuelve yyyy-MM-dd, o null si es inválida. */
-export function fechaLegacyAIso(texto: string): string | null {
-  const coincidencia = FECHA_LEGACY.exec(texto.trim())
-  if (!coincidencia) return null
-  const dia = Number(coincidencia[1])
-  const mes = Number(coincidencia[2])
-  const anio = Number(coincidencia[3])
-  if (mes < 1 || mes > 12 || dia < 1 || dia > 31) return null
-  const fecha = new Date(Date.UTC(anio, mes - 1, dia))
-  if (
-    fecha.getUTCFullYear() !== anio ||
-    fecha.getUTCMonth() !== mes - 1 ||
-    fecha.getUTCDate() !== dia
-  ) {
-    return null
-  }
-  return `${coincidencia[3]}-${coincidencia[2]}-${coincidencia[1]}`
 }
 
 interface FormModalProps {
@@ -94,27 +76,19 @@ export function FormModal({
   const [guardando, setGuardando] = useState(false)
   const tituloId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
-  const estadoRef = useRef({ onCerrar, guardando })
-  estadoRef.current = { onCerrar, guardando }
-
+  const cerrarFondo = useCierreModal(onCerrar, { guardando, bloquearFondo: true })
   useEffect(() => {
-    const alTeclear = (evento: KeyboardEvent) => {
-      if (evento.key === 'Escape' && !estadoRef.current.guardando) estadoRef.current.onCerrar()
-    }
-    document.addEventListener('keydown', alTeclear)
-    const overflowAnterior = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
     panelRef.current
       ?.querySelector<HTMLElement>('input:not([type="checkbox"]), button[aria-haspopup="dialog"]')
       ?.focus()
-    return () => {
-      document.removeEventListener('keydown', alTeclear)
-      document.body.style.overflow = overflowAnterior
-    }
   }, [])
 
   const cambiar = (nombre: string, valor: ValorCampo) => {
-    setValores((actuales) => ({ ...actuales, [nombre]: valor }))
+    setValores((actuales) => ({
+      ...actuales, [nombre]: valor,
+      ...(nombre === 'tipo' && ['2X1', '3X2'].includes(String(valor)) && 'cantidad_min' in actuales
+        ? { valor: 1, cantidad_min: valor === '2X1' ? 2 : 3 } : {}),
+    }))
     setErrores((actuales) => {
       if (!actuales[nombre]) return actuales
       const copia = { ...actuales }
@@ -194,9 +168,7 @@ export function FormModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-      onMouseDown={(evento) => {
-        if (evento.target === evento.currentTarget && !guardando) onCerrar()
-      }}
+      onMouseDown={cerrarFondo}
     >
       <div
         ref={panelRef}
@@ -234,6 +206,9 @@ export function FormModal({
             )}
 
             {campos.map((campo) => {
+              if (campo.nombre === 'valor' && ['2X1', '3X2'].includes(String(valores.tipo))) {
+                return <p key={campo.nombre} className="self-center text-xs">Se descuenta una pieza por grupo completo del mismo producto. Excluye el granel.</p>
+              }
               const id = `${tituloId}-${campo.nombre}`
               const error = errores[campo.nombre]
               const valor = textoValor(valores[campo.nombre])
@@ -333,21 +308,7 @@ export function ConfirmModal({
   const [errorServidor, setErrorServidor] = useState('')
   const [guardando, setGuardando] = useState(false)
   const tituloId = useId()
-  const estadoRef = useRef({ onCerrar, guardando })
-  estadoRef.current = { onCerrar, guardando }
-
-  useEffect(() => {
-    const alTeclear = (evento: KeyboardEvent) => {
-      if (evento.key === 'Escape' && !estadoRef.current.guardando) estadoRef.current.onCerrar()
-    }
-    document.addEventListener('keydown', alTeclear)
-    const overflowAnterior = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.removeEventListener('keydown', alTeclear)
-      document.body.style.overflow = overflowAnterior
-    }
-  }, [])
+  const cerrarFondo = useCierreModal(onCerrar, { guardando, bloquearFondo: true })
 
   const confirmar = async () => {
     setErrorServidor('')
@@ -365,9 +326,7 @@ export function ConfirmModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-      onMouseDown={(evento) => {
-        if (evento.target === evento.currentTarget && !guardando) onCerrar()
-      }}
+      onMouseDown={cerrarFondo}
     >
       <div role="alertdialog" aria-modal="true" aria-labelledby={tituloId} className="card w-full max-w-md overflow-hidden">
         <div className="px-5 py-5">
@@ -425,21 +384,7 @@ export function RecordPickerModal({
   const [seleccion, setSeleccion] = useState<number | null>(null)
   const [aviso, setAviso] = useState('')
   const tituloId = useId()
-  const estadoRef = useRef({ onCerrar })
-  estadoRef.current = { onCerrar }
-
-  useEffect(() => {
-    const alTeclear = (evento: KeyboardEvent) => {
-      if (evento.key === 'Escape') estadoRef.current.onCerrar()
-    }
-    document.addEventListener('keydown', alTeclear)
-    const overflowAnterior = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.removeEventListener('keydown', alTeclear)
-      document.body.style.overflow = overflowAnterior
-    }
-  }, [])
+  const cerrarFondo = useCierreModal(onCerrar, { bloquearFondo: true })
 
   const visibles = columnas
     .map((columna, indice) => ({ columna, indice }))
@@ -468,9 +413,7 @@ export function RecordPickerModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-      onMouseDown={(evento) => {
-        if (evento.target === evento.currentTarget) onCerrar()
-      }}
+      onMouseDown={cerrarFondo}
     >
       <div
         role="dialog"

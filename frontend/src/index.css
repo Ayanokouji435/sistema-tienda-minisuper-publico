@@ -43,6 +43,13 @@ body {
 
 h1, h2, h3 { letter-spacing: -0.02em; }
 
+/* El menú y la portada mantienen su propio fondo oscuro en ambos temas. */
+@layer utilities {
+  :where([data-theme='light']) .text-slate-400:where(:not(aside *, .hero *)) {
+    color: #55657c;
+  }
+}
+
 .card {
   background: #fff;
   border: 1px solid #e8ecf3;
@@ -76,7 +83,7 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .flex-wrap > * { min-width: 0; }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--color-brand-600), var(--color-brand-500));
+  background: linear-gradient(135deg, var(--color-brand-700), #554de0);
   color: #fff;
   box-shadow: 0 6px 16px rgba(79, 70, 229, 0.25);
 }
@@ -316,6 +323,10 @@ aside button:focus-visible {
   --borde-oscuro: #2d3c56;
   --texto-claro: #e8eef8;
   --texto-suave: #adbacd;
+  --fondo-alerta: #42202e;
+  --texto-alerta: #ffb4bf;
+  --fondo-aviso: #392e1d;
+  --texto-aviso: #ffda88;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.28);
   color: var(--texto-claro);
   background: #0b1220;
@@ -331,7 +342,7 @@ aside button:focus-visible {
 /* Superficies base: tarjetas y todo fondo declarado como blanco (excepto el
    menú lateral y el hero, que ya son oscuros y llevan sus propios brillos). */
 [data-theme='dark'] .card,
-[data-theme='dark'] :where([class~="bg-white"], [class*="bg-white/"]):not(aside *):not(.hero *) {
+[data-theme='dark'] :where(.bg-white, .bg-white\/85, .bg-white\/95):not(.hero *) {
   background-color: var(--superficie);
   border-color: var(--borde-oscuro);
 }
@@ -359,6 +370,12 @@ aside button:focus-visible {
   [class~="text-slate-400"]
 ) { color: var(--texto-suave); }
 [data-theme='dark'] .label { color: var(--texto-suave); }
+[data-theme='dark'] :is(.text-white\/40, .text-white\/60, .text-white\/65, .text-white\/70) {
+  color: rgb(255 255 255 / 90%);
+}
+[data-theme='dark'] .hero {
+  background: linear-gradient(120deg, #1e1b4b, #292765 45%, #3730a3);
+}
 
 /* Bordes suaves de tarjetas, cabeceras y modales. */
 [data-theme='dark'] :where(
@@ -367,8 +384,15 @@ aside button:focus-visible {
   [class*="border-slate-200/"],
   [class~="border-slate-300"]
 ) { border-color: var(--borde-oscuro); }
+[data-theme='dark'] .divide-slate-100 > * { border-color: var(--borde-oscuro); }
+[data-theme='dark'] .border-brand-600 { border-color: #a5b4fc; }
 
 /* Botones */
+[data-theme='dark'] .hero .btn.bg-white {
+  background-color: #dbe3ff;
+  color: #312e81;
+}
+[data-theme='dark'] .hero .btn.bg-white:hover { background-color: #eef2ff; }
 [data-theme='dark'] .btn-ghost {
   background-color: var(--superficie-elevada);
   border-color: var(--borde-oscuro);
@@ -382,7 +406,7 @@ aside button:focus-visible {
 /* Campos de formulario */
 [data-theme='dark'] .input {
   background-color: #0d1627;
-  border-color: #3a4b68;
+  border-color: #667b9b;
   color: var(--texto-claro);
 }
 [data-theme='dark'] .input::placeholder { color: #9aabc2; }
@@ -395,29 +419,37 @@ aside button:focus-visible {
   box-shadow: 0 0 0 4px rgba(129, 140, 248, 0.2);
 }
 
-/* Pills y avisos: se conserva el significado del color con contraste AA. */
+/* Fondos opacos para que los avisos flotantes no se mezclen con el contenido. */
 [data-theme='dark'] .pill { border: 1px solid rgba(148, 163, 184, 0.2); }
-[data-theme='dark'] :where([class~="bg-emerald-50"], [class~="bg-green-50"]) {
-  background-color: rgba(16, 185, 129, 0.16);
-  color: #6ee7b7;
+[data-theme='dark'] .bg-emerald-50 { background-color: #10352f; }
+[data-theme='dark'] :is(.text-emerald-600, .text-emerald-700, .text-emerald-800) { color: #86efc5; }
+[data-theme='dark'] .bg-sky-50 { background-color: #153349; }
+[data-theme='dark'] :is(.text-sky-600, .text-sky-800) { color: #91d9ff; }
+[data-theme='dark'] .bg-orange-50 { background-color: #40291f; }
+[data-theme='dark'] .text-orange-800 { color: #ffc49a; }
+[data-theme='dark'] .bg-amber-50 { background-color: var(--fondo-aviso); }
+[data-theme='dark'] :is(.text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900) {
+  color: var(--texto-aviso);
 }
-[data-theme='dark'] :where([class~="text-emerald-700"], [class~="text-green-700"]) { color: #6ee7b7; }
-[data-theme='dark'] [class~="bg-amber-50"] {
-  background-color: rgba(245, 158, 11, 0.16);
-  color: #fcd34d;
+[data-theme='dark'] .border-amber-300 { border-color: #806334; }
+[data-theme='dark'] :is(.bg-brand-50, .bg-brand-50\/70) { background-color: #222e53; }
+[data-theme='dark'] :is(.text-brand-700, .text-brand-800) { color: #c7d2fe; }
+[data-theme='dark'] :is(.text-brand-500, .text-brand-600, .hover\:text-brand-600:hover) { color: #abbaff; }
+[data-theme='dark'] .border-brand-100 { border-color: #43548b; }
+[data-theme='dark'] .bg-rose-50 { background-color: var(--fondo-alerta); }
+[data-theme='dark'] :is(.text-rose-500, .text-rose-600, .text-rose-700, .text-rose-800, .text-red-600, .text-red-700) {
+  color: var(--texto-alerta);
 }
-[data-theme='dark'] :where([class~="text-amber-800"], [class~="text-amber-700"]) { color: #fcd34d; }
-[data-theme='dark'] :where([class~="bg-brand-50"], [class~="bg-indigo-50"]) {
-  background-color: rgba(99, 102, 241, 0.18);
-  color: #c7d2fe;
+[data-theme='dark'] .border-rose-200 { border-color: #863f52; }
+[data-theme='dark'] :is(.hover\:bg-rose-50, .hover\:bg-rose-100):hover {
+  background-color: #61293d;
+  color: #ffced5;
 }
-[data-theme='dark'] :where([class~="text-brand-700"], [class~="text-indigo-700"]):not(.hero *) { color: #c7d2fe; }
-[data-theme='dark'] :where([class~="text-brand-600"], [class~="text-indigo-600"]):not(.hero *) { color: #a5b4fc; }
-[data-theme='dark'] [class~="bg-rose-50"] {
-  background-color: rgba(244, 63, 94, 0.16);
-  color: #fda4af;
+[data-theme='dark'] .hover\:bg-emerald-100:hover { background-color: #185446; }
+[data-theme='dark'] .hover\:text-rose-600:hover { color: var(--texto-alerta); }
+[data-theme='dark'] :is(.hover\:text-slate-700, .hover\:text-slate-800, .hover\:text-ink-900):hover {
+  color: var(--texto-claro);
 }
-[data-theme='dark'] :where([class~="text-rose-700"], [class~="text-rose-600"]):not(.hero *) { color: #fda4af; }
 
 /* Tablas */
 [data-theme='dark'] .data-table thead th {
@@ -431,6 +463,14 @@ aside button:focus-visible {
 }
 [data-theme='dark'] .data-table tbody tr:hover { background: #1a2843; }
 [data-theme='dark'] .data-table tbody tr.seleccionada { background: #26345c; }
+/* La alerta se mantiene al seleccionar la fila o pasar el puntero. */
+[data-theme='dark'] .data-table tbody tr.fila-agotada { background: var(--fondo-alerta); }
+[data-theme='dark'] .data-table tbody tr.fila-agotada td { color: var(--texto-alerta); }
+[data-theme='dark'] .data-table tbody tr.fila-stock-bajo { background: var(--fondo-aviso); }
+[data-theme='dark'] .data-table tbody tr.fila-stock-bajo td { color: var(--texto-aviso); }
+[data-theme='dark'] .data-table tbody tr.seleccionada td:first-child {
+  box-shadow: inset 3px 0 0 #a5b4fc;
+}
 [data-theme='dark'] .scroll-thin::-webkit-scrollbar-thumb { background: #3b4c68; }
 
 /* Modales, estados de carga y selección */
@@ -448,10 +488,13 @@ aside button:focus-visible {
 }
 
 /* Gráficas Recharts (muchos estilos van como atributos SVG: CSS los gana). */
-[data-theme='dark'] .recharts-text,
+[data-theme='dark'] .recharts-text { fill: #cbd5e1; }
+[data-theme='dark'] .recharts-area-curve { stroke: #a5b4fc; }
+[data-theme='dark'] .recharts-tooltip-cursor[fill="#f1f3ff"] { fill: #263658; }
+/* Recharts asigna en línea el color de cada serie también al texto. */
 [data-theme='dark'] .recharts-legend-item-text,
 [data-theme='dark'] .recharts-tooltip-label,
-[data-theme='dark'] .recharts-tooltip-item { fill: #cbd5e1; color: #cbd5e1; }
+[data-theme='dark'] .recharts-tooltip-item { color: var(--texto-claro) !important; }
 [data-theme='dark'] .recharts-cartesian-grid line,
 [data-theme='dark'] .recharts-cartesian-grid path,
 [data-theme='dark'] .recharts-cartesian-axis-line,

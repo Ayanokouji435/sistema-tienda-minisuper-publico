@@ -13,3 +13,5 @@ python-multipart>=0.0.9
 # Lanzador de escritorio
 pywebview>=6.0
 cryptography>=46
+# Lectura local de CFDI externos
+defusedxml>=0.7.1

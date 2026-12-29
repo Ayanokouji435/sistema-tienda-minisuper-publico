@@ -6,6 +6,10 @@ import { AppShell, tienePermiso } from './components/layout/AppShell'
 import { CatalogosPage } from './pages/CatalogosPage'
 import { ComprasPage, VentasPage } from './pages/OperacionesPage'
 import { CortePage } from './pages/CortePage'
+import { TurnosPage } from './pages/TurnosPage'
+import { FinanzasPage } from './pages/FinanzasPage'
+import { SucursalesPage } from './pages/SucursalesPage'
+import { AbastoPage } from './pages/AbastoPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { InventarioPage, puedeAbrirInventario } from './pages/InventarioPage'
 import { LoginPage } from './pages/LoginPage'
@@ -13,6 +17,7 @@ import { RegisterPage } from './pages/RegisterPage'
 import { ReportesPage } from './pages/ReportesPage'
 import { RespaldosPage } from './pages/RespaldosPage'
 import { IdentidadPage } from './pages/IdentidadPage'
+import { CobrosPage } from './pages/CobrosPage'
 
 interface RequirePermissionProps {
   children: ReactNode
@@ -63,6 +68,9 @@ export default function App() {
       <Route element={user ? <AppShell /> : <Navigate to="/login" replace />}>
         <Route index element={<DashboardPage />} />
         <Route path="identidad" element={<RequirePermission adminOnly><IdentidadPage /></RequirePermission>} />
+        <Route path="cobros" element={<RequirePermission adminOnly><CobrosPage /></RequirePermission>} />
+        <Route path="finanzas" element={<RequirePermission adminOnly><FinanzasPage /></RequirePermission>} />
+        <Route path="sucursales" element={<RequirePermission adminOnly><SucursalesPage /></RequirePermission>} />
         <Route
           path="reportes"
           element={
@@ -78,6 +86,14 @@ export default function App() {
               <CortePage />
             </RequirePermission>
           }
+        />
+        <Route
+          path="abasto"
+          element={<RequirePermission permisos={['puede_ver_stock']}><AbastoPage /></RequirePermission>}
+        />
+        <Route
+          path="turnos"
+          element={<RequirePermission permisos={['puede_crear_ventas']}><TurnosPage /></RequirePermission>}
         />
         <Route
           path="ventas"

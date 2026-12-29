@@ -1,7 +1,7 @@
+import { useRegistroHabilitado } from '../auth/useRegistroHabilitado'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { AlertCircle, BarChart3, Boxes, CheckCircle2, LoaderCircle, LockKeyhole, ShieldCheck, Store, UserRound } from 'lucide-react'
-import client from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { ThemeToggle } from '../components/ui/ThemeToggle'
 import { rutaLogo, useIdentidad } from '../Identidad'
@@ -22,7 +22,7 @@ export function LoginPage() {
   const [bloqueado, setBloqueado] = useState(false)
   const [segundos, setSegundos] = useState(0)
   const [enviando, setEnviando] = useState(false)
-  const [registroHabilitado, setRegistroHabilitado] = useState(false)
+  const registroHabilitado = useRegistroHabilitado()
   const hayError = Boolean(error) || bloqueado
   const idError = 'login-error'
 
@@ -38,14 +38,6 @@ export function LoginPage() {
     const temporizador = window.setTimeout(() => setSegundos((valor) => valor - 1), 1000)
     return () => window.clearTimeout(temporizador)
   }, [bloqueado, segundos])
-
-  useEffect(() => {
-    let vigente = true
-    client.get<{ habilitado: boolean }>('/api/auth/register-status')
-      .then(({ data }) => { if (vigente) setRegistroHabilitado(data.habilitado) })
-      .catch(() => { if (vigente) setRegistroHabilitado(false) })
-    return () => { vigente = false }
-  }, [])
 
   const enviar = async (event: FormEvent) => {
     event.preventDefault()

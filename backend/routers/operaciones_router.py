@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import io
 import logging
 from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -21,7 +17,7 @@ from pydantic import (
     field_validator,
 )
 
-from .. import db, fechas, formatos, historial, permisos, reportes
+from .. import db, fechas, formatos, historial, inventario, lotes, permisos, reportes, sql_comun
 from ..auth import (
     Administrador,
     require_admin,
@@ -29,8 +25,10 @@ from ..auth import (
     require_permission,
 )
 from ..errors import mensaje_bd_seguro
+from ..excel import libro_inventario
 from ..schemas import CorteCreateRequest
-from ..utils import json_safe, ocultar_columnas, table_payload, texto_excel_seguro
+from .filtros import rango_fechas
+from ..utils import json_safe, ocultar_columnas, sql_listado, table_payload
 
 logger = logging.getLogger(__name__)
 
@@ -56,33 +54,6 @@ def _tabla_productos(cols: Any, rows: Any, user: dict[str, Any]) -> dict[str, An
 TIPOS_MOVIMIENTO = frozenset({"E", "S", "A"})
 REFERENCIAS_MOVIMIENTO = frozenset({"VENTA", "COMPRA", "AJUSTE"})
 
-# Columnas EXACTAS de las vistas del legado: ni la tabla ni la exportación
-# deben añadir columnas auxiliares.
-PRODUCTOS_SQL = """
-SELECT TOP 1000 p.id_producto, p.nombre, p.unidad_medida, p.codigo_barras, p.marca,
-       c.nombre AS categoria, p.precio_venta, p.stock, p.activo
-FROM dbo.producto p
-LEFT JOIN dbo.categoria c ON c.id_categoria = p.id_categoria
-WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
-  AND (? = '' OR p.nombre LIKE ? OR p.marca LIKE ? OR p.codigo_barras LIKE ?)
-"""
-
-PRODUCTOS_INACTIVOS_SQL = PRODUCTOS_SQL.replace(
-    "ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0",
-    "(ISNULL(p.id_estatus,1)=2 OR ISNULL(p.eliminado,0)=1)",
-)
-
-# EmployeeConsultView (6787-6880): en el legado se rotula "consulta de
-# empleados" pero la consulta es de PRODUCTOS (export "consulta_productos").
-CONSULTA_PRODUCTOS_SQL = """
-SELECT TOP 1000 id_producto, nombre, unidad_medida, codigo_barras, marca,
-       precio_venta, stock, activo
-FROM dbo.producto
-WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-  AND (? = '' OR nombre LIKE ? OR marca LIKE ? OR codigo_barras LIKE ?)
-ORDER BY nombre;
-"""
-
 # Stock en vivo para el modal de ajustes (InventoryAdjustmentView._load_products
 # y _sync_product_info): expone es_granel para mostrar la cantidad en gramos.
 PRODUCTOS_AJUSTE_SQL = """
@@ -91,47 +62,6 @@ SELECT p.id_producto, p.nombre, p.unidad_medida, p.stock,
 FROM dbo.producto p
 WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
 ORDER BY p.nombre;
-"""
-
-MOVIMIENTOS_COLS = [
-    "id_movimiento",
-    "fecha",
-    "producto",
-    "unidad_medida",
-    "tipo",
-    "cantidad",
-    "referencia_tipo",
-    "referencia_id",
-    "empleado",
-    "nota",
-]
-MOVIMIENTOS_SQL = """
-SELECT TOP 3000
-       ROW_NUMBER() OVER (ORDER BY v.fecha DESC, v.id_movimiento DESC) AS id_movimiento,
-       v.fecha, v.producto, v.unidad_medida, v.tipo, v.cantidad,
-       v.referencia_tipo, v.referencia_id, v.empleado, v.nota
-FROM dbo.v_movimientos_inventario v
-WHERE (? = '' OR v.fecha >= CAST(? AS date))
-  AND (? = '' OR v.fecha < DATEADD(day, 1, CAST(? AS date)))
-  AND (? = '' OR v.producto LIKE ?)
-  AND (? = '' OR v.tipo = ?)
-  AND (? = '' OR v.referencia_tipo = ?)
-ORDER BY v.fecha DESC, v.referencia_id DESC;
-"""
-MOVIMIENTOS_FALLBACK_SQL = """
-SELECT TOP 3000
-       ROW_NUMBER() OVER (ORDER BY mi.fecha DESC, mi.id_movimiento DESC) AS id_movimiento,
-       mi.fecha, p.nombre AS producto, p.unidad_medida, mi.tipo, mi.cantidad,
-       mi.referencia_tipo, mi.referencia_id, e.nombre AS empleado, mi.nota
-FROM dbo.movimiento_inventario mi
-LEFT JOIN dbo.producto p ON p.id_producto = mi.id_producto
-LEFT JOIN dbo.empleado e ON e.id_empleado = mi.id_empleado
-WHERE (? = '' OR mi.fecha >= CAST(? AS date))
-  AND (? = '' OR mi.fecha < DATEADD(day, 1, CAST(? AS date)))
-  AND (? = '' OR p.nombre LIKE ?)
-  AND (? = '' OR mi.tipo = ?)
-  AND (? = '' OR mi.referencia_tipo = ?)
-ORDER BY mi.fecha DESC, mi.referencia_id DESC;
 """
 
 AJUSTES_SQL = """
@@ -156,6 +86,7 @@ class AjustePayload(BaseModel):
     tipo: str = Field(min_length=1, max_length=20)
     cantidad: int = Field(gt=0)
     nota: str | None = Field(default=None, max_length=255)
+    id_lote: int | None = Field(default=None, gt=0)
 
     @field_validator("cantidad", mode="wrap")
     @classmethod
@@ -171,36 +102,7 @@ class AjustePayload(BaseModel):
         )
 
 
-def _mensaje_sql(exc: Exception) -> str:
-    """Mensaje seguro para el cliente; el detalle crudo solo va al log."""
-    return mensaje_bd_seguro(exc)
-
-
 require_permiso_ajuste = require_any_permission(*permisos.AJUSTAR)
-
-
-def _fecha(valor: str, nombre: str) -> str:
-    """Valida fechas ISO (vacío = sin filtro) para no depender del CAST de SQL Server."""
-    texto = (valor or "").strip()
-    if not texto:
-        return ""
-    try:
-        return date.fromisoformat(texto).isoformat()
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{nombre} debe tener el formato YYYY-MM-DD.",
-        ) from exc
-
-
-def _rango(desde: str, hasta: str) -> tuple[str, str]:
-    inicio, fin = _fecha(desde, "desde"), _fecha(hasta, "hasta")
-    if inicio and fin and inicio > fin:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La fecha 'desde' no puede ser posterior a 'hasta'.",
-        )
-    return inicio, fin
 
 
 @router.get("/api/inventario/productos")
@@ -209,6 +111,7 @@ def productos_inventario(
     inactivos: bool = False,
     q: str = "",
     stock: str = "ALL",
+    completo: bool = False,
 ) -> dict[str, Any]:
     """Existencias con búsqueda (nombre/marca/código) y filtro de stock del legado."""
     filtro = str(stock).strip().upper()
@@ -217,16 +120,7 @@ def productos_inventario(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="stock debe ser ALL, LOW (1-5) u OUT (0).",
         )
-    extra = ""
-    if filtro == "LOW":
-        extra = " AND p.stock BETWEEN 1 AND 5"
-    elif filtro == "OUT":
-        extra = " AND p.stock = 0"
-
-    texto = (q or "").strip()
-    like = f"%{texto}%"
-    base = PRODUCTOS_INACTIVOS_SQL if inactivos else PRODUCTOS_SQL
-    cols, rows = db.fetchall(base + extra + " ORDER BY p.nombre;", (texto, like, like, like))
+    cols, rows = inventario.productos(q, filtro, inactivos=inactivos, completo=completo)
     return _tabla_productos(cols, rows, _user)
 
 
@@ -238,9 +132,10 @@ def movimientos(
     producto: str = "",
     tipo: str = "",
     referencia: str = "",
+    completo: bool = False,
 ) -> dict[str, Any]:
     """Movimientos E/S/A con filtros de fecha, producto, tipo y referencia."""
-    inicio, fin = _rango(desde, hasta)
+    inicio, fin = rango_fechas(desde, hasta)
     tipo_val = str(tipo).strip().upper()
     if tipo_val and tipo_val not in TIPOS_MOVIMIENTO:
         raise HTTPException(
@@ -253,25 +148,7 @@ def movimientos(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="referencia debe ser VENTA, COMPRA o AJUSTE.",
         )
-    texto = (producto or "").strip()
-    like = f"%{texto}%"
-    params = (
-        inicio,
-        inicio,
-        fin,
-        fin,
-        texto,
-        like,
-        tipo_val,
-        tipo_val,
-        referencia_val,
-        referencia_val,
-    )
-    # Igual que MovementView: primero la vista, luego la tabla si no existe.
-    cols, rows = db.fetch_first_working(
-        [(MOVIMIENTOS_SQL, params), (MOVIMIENTOS_FALLBACK_SQL, params)],
-        MOVIMIENTOS_COLS,
-    )
+    cols, rows = inventario.movimientos(inicio, fin, producto, tipo_val, referencia_val, completo)
     return table_payload(cols, rows)
 
 
@@ -279,11 +156,10 @@ def movimientos(
 def consulta_productos(
     _user: Annotated[dict[str, Any], Depends(require_permission("puede_ver_productos"))],
     q: str = "",
+    completo: bool = False,
 ) -> dict[str, Any]:
     """Consulta de productos del panel de empleado (EmployeeConsultView 6836-6854)."""
-    texto = (q or "").strip()
-    like = f"%{texto}%"
-    cols, rows = db.fetchall(CONSULTA_PRODUCTOS_SQL, (texto, like, like, like))
+    cols, rows = inventario.consulta_productos(q, completo=completo)
     return _tabla_productos(cols, rows, _user)
 
 
@@ -301,10 +177,11 @@ def ajustes(
     _user: Annotated[dict[str, Any], Depends(require_permiso_ajuste)],
     desde: str = "",
     hasta: str = "",
+    completo: bool = False,
 ) -> dict[str, Any]:
     """Historial de ajustes manuales, opcionalmente acotado por rango de fechas."""
-    inicio, fin = _rango(desde, hasta)
-    cols, rows = db.fetchall(AJUSTES_SQL, (inicio, inicio, fin, fin))
+    inicio, fin = rango_fechas(desde, hasta)
+    cols, rows = db.fetchall(sql_listado(AJUSTES_SQL, completo), (inicio, inicio, fin, fin))
     return table_payload(cols, rows)
 
 
@@ -342,6 +219,8 @@ def crear_ajuste(
     cantidad = request.cantidad
     fecha = fechas.get_cdmx_now_naive()
     variacion = cantidad if tipo in TIPOS_POSITIVOS else -cantidad
+    if request.id_lote and variacion > 0:
+        raise HTTPException(422, "Para entradas, asigna el lote después del ajuste.")
     id_empleado = user["id_empleado"]
     try:
         with db.sql_cursor(commit=True) as cur:
@@ -364,9 +243,22 @@ def crear_ajuste(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
                         f"No se pueden restar {formatos.format_qty_value(cantidad, unidad)} de {nombre}: "
-                        f"el stock actual es {formatos.format_stock_value(stock_actual, unidad)}."
+                        f"el stock actual es {formatos.format_qty_value(stock_actual, unidad)}."
                     ),
                 )
+
+            if variacion < 0:
+                # Sin lote explícito la salida descuenta los vencidos primero.
+                # Con lote solo se liberan los vencidos de ese lote.
+                if request.id_lote:
+                    vencidos = cur.execute(
+                        "SELECT ISNULL(SUM(saldo),0) FROM dbo.lote_producto WHERE id_producto=? AND caducidad<? "
+                        "AND id_lote<>?", request.id_producto, fecha.date(), request.id_lote,
+                    ).fetchval()
+                    restante = stock_final - vencidos
+                else:
+                    restante = stock_final
+                lotes.proteger_reserva(cur, request.id_producto, max(0, restante))
 
             # La identidad pertenece al INSERT del ajuste, no al ámbito de un trigger.
             cur.execute(
@@ -389,6 +281,17 @@ def crear_ajuste(
                 ),
             )
             id_ajuste = _id_ajuste_del_lote(cur)
+            if variacion < 0:
+                lotes.salida(cur, request.id_producto, cantidad, id_empleado,
+                             ajuste=id_ajuste, lote=request.id_lote)
+            if tipo == "MERMA":
+                cur.execute(
+                    "UPDATE a SET costo_perdida=ROUND(ABS(a.cantidad)*"
+                    "COALESCE(NULLIF(p.costo_promedio,0),p.precio_compra,0)/"
+                    "CASE WHEN p.unidad_medida='granel' THEN 1000.0 ELSE 1 END,2) "
+                    "FROM dbo.inventario_ajuste a JOIN dbo.producto p ON p.id_producto=a.id_producto "
+                    "WHERE a.id_ajuste=?", id_ajuste,
+                )
             cur.execute(
                 "INSERT INTO dbo.movimiento_inventario"
                 "(fecha, id_producto, tipo, cantidad, referencia_tipo, referencia_id, "
@@ -404,7 +307,7 @@ def crear_ajuste(
         logger.exception("No se pudo aplicar el ajuste de inventario")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_mensaje_sql(exc),
+            detail=mensaje_bd_seguro(exc),
         ) from exc
 
     return json_safe({"ok": True, "id_ajuste": id_ajuste, "stock_final": stock_final})
@@ -451,9 +354,9 @@ def exportar_inventario_xlsx(
         require_permission("puede_ver_productos")(_user)
 
     if clave == "productos":
-        tabla = productos_inventario(q=q, stock=stock, _user=_user)
+        tabla = productos_inventario(q=q, stock=stock, _user=_user, completo=True)
     elif clave == "consulta":
-        tabla = consulta_productos(q=q, _user=_user)
+        tabla = consulta_productos(q=q, _user=_user, completo=True)
     elif clave == "movimientos":
         tabla = movimientos(
             desde=desde,
@@ -462,89 +365,18 @@ def exportar_inventario_xlsx(
             tipo=tipo,
             referencia=referencia,
             _user=_user,
+            completo=True,
         )
     else:
-        tabla = ajustes(desde=desde, hasta=hasta, _user=_user)
+        tabla = ajustes(desde=desde, hasta=hasta, _user=_user, completo=True)
 
-    columnas = [str(col) for col in tabla["columns"]]
-    headers = formatos.pretty_cols(columnas)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = hoja
-    ws.append([texto_excel_seguro(valor) for valor in headers])
-    for fila in tabla["rows"]:
-        ws.append([texto_excel_seguro(valor) for valor in fila])
-
-    encabezado = PatternFill(fill_type="solid", fgColor="1A73E8")
-    for celda in ws[1]:
-        celda.fill = encabezado
-        celda.font = Font(bold=True, color="FFFFFF")
-        celda.alignment = Alignment(vertical="center")
-    ws.freeze_panes = "A2"
-
-    for indice, nombre in enumerate(headers, start=1):
-        ancho = len(nombre) + 2
-        for fila in tabla["rows"][:200]:
-            if indice - 1 < len(fila):
-                ancho = max(ancho, min(len(str(fila[indice - 1] or "")) + 2, 40))
-        ws.column_dimensions[get_column_letter(indice)].width = min(max(ancho, 10), 40)
-
-    for indice, columna in enumerate(columnas):
-        if columna.strip().lower() in {
-            "precio_venta",
-            "precio_compra",
-            "total",
-            "costo",
-            "importe",
-        }:
-            for fila in ws.iter_rows(min_row=2, min_col=indice + 1, max_col=indice + 1):
-                fila[0].number_format = '"$"#,##0.00'
-
-    buffer = io.BytesIO()
-    wb.save(buffer)
+    contenido = libro_inventario(hoja, tabla, desde, hasta)
     nombre = f"{prefijo}_{date.today():%d-%m-%Y}.xlsx"
     return StreamingResponse(
-        iter([buffer.getvalue()]),
+        iter([contenido]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
     )
-
-
-@router.get("/api/ventas/historial")
-def historial_ventas(
-    _user: Annotated[dict[str, Any], Depends(require_permission("puede_ver_ventas"))],
-    desde: str = "2020-01-01",
-    hasta: str = "2030-12-31",
-) -> dict[str, Any]:
-    cols, rows = historial.fetch_sales_history(desde, hasta)
-    return table_payload(cols, rows)
-
-
-@router.get("/api/ventas/{id_venta}/detalle")
-def detalle_venta(
-    id_venta: int, _user: Annotated[dict[str, Any], Depends(require_permission("puede_ver_ventas"))]
-) -> dict[str, Any]:
-    cols, rows = historial.fetch_sale_detail(id_venta)
-    return table_payload(cols, rows)
-
-
-@router.get("/api/compras/historial")
-def historial_compras(
-    _user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_compras"))],
-    desde: str = "2020-01-01",
-    hasta: str = "2030-12-31",
-) -> dict[str, Any]:
-    cols, rows = historial.fetch_purchase_history(desde, hasta)
-    return table_payload(cols, rows)
-
-
-@router.get("/api/compras/{id_compra}/detalle")
-def detalle_compra(
-    id_compra: int,
-    _user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_compras"))],
-) -> dict[str, Any]:
-    cols, rows = historial.fetch_purchase_detail(id_compra)
-    return table_payload(cols, rows)
 
 
 @router.get("/api/corte/resumen")
@@ -554,7 +386,7 @@ def resumen_corte(_user: Administrador, desde: str = "", hasta: str = "") -> dic
     Los parámetros siguen permitiendo consultar otro rango explícitamente.
     """
     hoy = fechas.get_cdmx_now_naive().date().isoformat()
-    inicio, fin = _rango(desde or hoy, hasta or hoy)
+    inicio, fin = rango_fechas(desde or hoy, hasta or hoy)
     resumen = reportes.fetch_cash_summary(inicio, fin)
 
     columnas = [str(col).strip().lower() for col in resumen.get("cols", [])]
@@ -597,28 +429,8 @@ def resumen_corte(_user: Administrador, desde: str = "", hasta: str = "") -> dic
 @router.get("/api/corte/historial")
 def historial_corte(_user: Administrador, desde: str = "", hasta: str = "") -> dict[str, Any]:
     """Historial de cortes. Sin fechas mantiene el rango amplio anterior."""
-    inicio, fin = _rango(desde, hasta)
-    condiciones = []
-    params = []
-    if inicio:
-        condiciones.append("c.fecha >= CAST(? AS date)")
-        params.append(inicio)
-    if fin and fin != "9999-12-31":
-        condiciones.append("c.fecha < DATEADD(day, 1, CAST(? AS date))")
-        params.append(fin)
-    where = "WHERE " + " AND ".join(condiciones) if condiciones else ""
-    cols, rows = db.fetchall(
-        f"""
-        SELECT c.id_corte, c.fecha, e.nombre AS empleado, c.total_sistema,
-               c.total_fisico, c.diferencia, c.nota
-        FROM dbo.corte_caja c
-        LEFT JOIN dbo.empleado e ON e.id_empleado = c.id_empleado
-        {where}
-        ORDER BY c.fecha DESC, c.id_corte DESC;
-    """,
-        params,
-    )
-    return table_payload(cols, rows)
+    inicio, fin = rango_fechas(desde, hasta)
+    return table_payload(*historial.fetch_cash_history(inicio, fin))
 
 
 def total_efectivo_del_resumen(resumen: dict[str, Any]) -> float:
@@ -647,8 +459,7 @@ def crear_corte(request: CorteCreateRequest, user: Administrador) -> dict[str, A
     total_sistema = round(total_sistema, 2)
     diferencia = round(total_fisico - total_sistema, 2)
     db.execute(
-        "INSERT INTO dbo.corte_caja(fecha, id_empleado, total_sistema, total_fisico, diferencia, nota) "
-        "VALUES(?, ?, ?, ?, ?, ?);",
+        sql_comun.INSERTAR_CORTE,
         (
             fecha,
             user["id_empleado"],

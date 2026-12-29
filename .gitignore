@@ -2,19 +2,51 @@
 __pycache__/
 *.py[cod]
 *.log
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
 
 # Node / frontend
 node_modules/
-frontend/dist/
-tsconfig.tsbuildinfo
+.vite/
+*.tsbuildinfo
 
 # Empaquetado
 build/
 dist/
+MiniSuper.exe
+MiniSuper-Instalador.exe
+actualizacion.json
+/frontend/public/THIRD_PARTY_NOTICES.md
 
-# Entorno
+# Configuración local y credenciales
 .venv/
+venv/
 .env
+.env.*
+!.env.example
+*.dpapi
+*.pfx
+*.key
+Accesos-empleados-*.txt
+identidad.json
+configurado-????
+
+# Datos y respaldos de SQL Server
+*.bak
+*.mdf
+*.ndf
+*.ldf
+*.trn
+
+# Temporales y archivos del sistema
+*.tmp
+Thumbs.db
+Desktop.ini
+.DS_Store
 
 # Archivos temporales del manual
 /manual/assets/_pdf/

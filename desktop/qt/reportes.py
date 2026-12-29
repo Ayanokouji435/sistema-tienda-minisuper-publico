@@ -21,6 +21,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from backend import sql_comun
 from backend.db import execute, fetchall, fetchone
 from backend.fechas import (
     daterange_to_str,
@@ -32,7 +33,6 @@ from backend.fechas import (
 from backend.formatos import (
     format_fecha_mx,
     format_report_cell,
-    format_table_cell_value,
     pretty_cols,
     safe_float,
     safe_int,
@@ -48,15 +48,15 @@ from desktop.qt.componentes import (
     StatusBarLite,
     build_submenu_header,
     enhance_table_visuals,
+    llenar_tabla,
 )
 from desktop.qt.dashboard import ReportSummaryCard
 from desktop.qt.dialogos import autorizar, show_error
 from desktop.qt.estilos import DARK_BORDER, DARK_FIELD, DARK_TEXT, PAGE_TITLE_STYLE
 from desktop.qt.exportar import (
     export_report_to_excel,
-    export_tables_to_excel,
+    exportar_tabla,
     export_text_to_pdf,
-    table_widget_to_rows,
 )
 from desktop.qt.tareas import DataWorker, start_coalesced_worker
 
@@ -608,7 +608,7 @@ class CashClosureView(QWidget):
         sales_count = safe_int(
             (
                 fetchone(
-                    "SELECT COUNT(*) FROM dbo.venta WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date));",
+                    sql_comun.CONTAR_VENTAS,
                     (hoy, hoy),
                 )
                 or [0]
@@ -639,20 +639,7 @@ class CashClosureView(QWidget):
         """,
             (fecha_ini, fecha_fin),
         )
-        self.table.setUpdatesEnabled(False)
-        try:
-            self.table.setColumnCount(len(cols))
-            self.table.setHorizontalHeaderLabels(pretty_cols(cols))
-            self.table.setRowCount(len(rows))
-            for r, row in enumerate(rows):
-                row_map = {cols[i]: row[i] for i in range(len(cols))}
-                for c, val in enumerate(row):
-                    shown = format_table_cell_value(cols[c], val, row_map)
-                    self.table.setItem(r, c, QTableWidgetItem(shown))
-            self.table.resizeColumnsToContents()
-            self.table.horizontalHeader().setStretchLastSection(True)
-        finally:
-            self.table.setUpdatesEnabled(True)
+        llenar_tabla(self.table, cols, rows)
         if self.status:
             self.status.info("Corte de caja actualizado.")
 
@@ -666,7 +653,7 @@ class CashClosureView(QWidget):
         diferencia = total_fisico - total_sistema
         try:
             execute(
-                "INSERT INTO dbo.corte_caja(fecha, id_empleado, total_sistema, total_fisico, diferencia, nota) VALUES(?, ?, ?, ?, ?, ?);",
+                sql_comun.INSERTAR_CORTE,
                 (
                     get_cdmx_now_naive(),
                     self.id_empleado,
@@ -686,5 +673,4 @@ class CashClosureView(QWidget):
 
     def export_excel(self):
         """Exporta la información actual de `CashClosureView` a un archivo Excel."""
-        headers, rows = table_widget_to_rows(self.table)
-        export_tables_to_excel(self, "corte_caja", [("Cortes", headers, rows, True)])
+        exportar_tabla(self, self.table, "corte_caja", "Cortes", totales=True)

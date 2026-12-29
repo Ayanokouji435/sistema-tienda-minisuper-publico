@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from . import db, sql_comun
 from .db import advance_to_resultset, sql_cursor
 
 INSERT_PRODUCTO_IDENTITY_SQL = """
@@ -57,3 +58,12 @@ def insertar_producto(vals: dict[str, Any]) -> int:
         nuevo_id = int(cur.fetchval())
         cur.execute(INSERT_PRODUCTO_SQL, (nuevo_id,) + common)
         return nuevo_id
+
+
+def categoria_general():
+    """Crea la categoría de respaldo solo si no existe y devuelve su clave y nombre."""
+    db.execute(
+        "IF NOT EXISTS (SELECT 1 FROM dbo.categoria WHERE nombre='General') "
+        "INSERT INTO dbo.categoria(nombre) VALUES('General');"
+    )
+    return db.fetchone(sql_comun.CATEGORIA_GENERAL)

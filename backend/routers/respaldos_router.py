@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -128,6 +128,19 @@ def _esquema_compatible() -> bool:
         "SELECT CASE WHEN OBJECT_ID('dbo.trg_detalle_venta_lock','TR') IS NULL THEN 0 ELSE 1 END;",
         "SELECT CASE WHEN OBJECT_ID('dbo.trg_detalle_compra_lock','TR') IS NULL THEN 0 ELSE 1 END;",
         "SELECT CASE WHEN OBJECT_ID('dbo.sp_registrar_compra','P') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.v_pagos_venta','V') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.v_turnos','V') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.carrito_suspendido','U') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.v_saldos_turno','V') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.lote_producto','U') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.v_costo_neto','V') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.autorizacion_precio','U') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.v_monedero','V') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.traspaso','U') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.reembolso_proveedor','U') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN COL_LENGTH('dbo.orden_cobro','terminal_point') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.cfdi_venta','U') IS NULL THEN 0 ELSE 1 END;",
+        "SELECT CASE WHEN OBJECT_ID('dbo.intento_caja','U') IS NULL THEN 0 ELSE 1 END;",
         "SELECT CASE WHEN COL_LENGTH('dbo.compra','numero_factura') >= 1000 THEN 1 ELSE 0 END;",
     )
     try:
@@ -206,6 +219,15 @@ def _restaurar_con_red(user: dict[str, Any], ruta: str, ip: str) -> dict[str, An
 
 
 @router.post("/restaurar")
+@router.post(
+    "/restaurar-confirmado",
+    name="restaurar_confirmado",
+    description=(
+        "Restaura sólo si la contraseña vuelve a validar al mismo DUENO de la sesión.\n\n"
+        "Equivale a ``_confirm_admin_password`` del BackupView del legado, que se\n"
+        "pedía antes de ``restaurar_respaldo_bd``."
+    ),
+)
 def restaurar(
     request: RestaurarConfirmadoRequest, http_request: Request, user: Administrador
 ) -> dict[str, Any]:
@@ -219,27 +241,22 @@ def restaurar(
     return json_safe(_restaurar_con_red(user, request.ruta, ip))
 
 
+class Programacion(BaseModel):
+    frecuencia: Literal["DAILY", "WEEKLY"] = "WEEKLY"
+    hora: str = Field(default="00:00", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    externa: str = Field(default="", max_length=240)
+
+
 @router.post("/tarea-automatica")
-def instalar_tarea_automatica(_user: Administrador) -> dict[str, Any]:
-    """Instala/actualiza la tarea semanal de respaldo (schtasks WEEKLY MON 00:00)."""
+def instalar_tarea_automatica(_user: Administrador, datos: Programacion | None = None) -> dict[str, Any]:
+    """Conserva la programación semanal si se usa una versión previa del cliente."""
+    datos = datos or Programacion()
     try:
-        return json_safe(respaldos.instalar_tarea_respaldo_automatico())
+        return json_safe(respaldos.instalar_tarea_respaldo_automatico(datos.frecuencia, datos.hora, datos.externa.strip()))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         logger.exception("No se pudo instalar la tarea de respaldo")
         raise HTTPException(
             status_code=500, detail="No se pudo instalar la tarea de respaldo."
         ) from exc
-
-
-@router.post("/restaurar-confirmado")
-def restaurar_confirmado(
-    request: RestaurarConfirmadoRequest, http_request: Request, user: Administrador
-) -> dict[str, Any]:
-    """Restaura sólo si la contraseña vuelve a validar al mismo DUENO de la sesión.
-
-    Equivale a ``_confirm_admin_password`` del BackupView del legado, que se
-    pedía antes de ``restaurar_respaldo_bd``.
-    """
-    ip = _ip_solicitud(http_request)
-    _confirmar_password_dueno(user, request.password, ip)
-    return json_safe(_restaurar_con_red(user, request.ruta, ip))

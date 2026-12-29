@@ -24,10 +24,11 @@ import { KpiCard } from '../components/ui/KpiCard'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { TableData } from '../types'
-import { dinero, numero } from '../utils/csv'
+import { dinero, formatearCantidad, numero } from '../utils/csv'
 import { rutaLogo, tituloMarca, useIdentidad } from '../Identidad'
 
 interface DashboardData {
+  avisos?: { vencidos: number; proximos: number; cobros: number; turnos: number; sucursales: number }
   acceso_financiero?: boolean
   total_hoy?: number
   comparativa_pct?: number
@@ -78,7 +79,8 @@ export function DashboardPage() {
   const pagos = (data.pay_rows ?? []).map((fila) => ({ metodo: String(fila[0]), total: Number(fila[1]) || 0 }))
   const top = (data.top_rows ?? []).map((fila) => ({
     producto: String(fila[0]).slice(0, 26),
-    cantidad: Number(fila[1]) || 0,
+    cantidad: formatearCantidad(fila[1], fila[3]),
+    unidad: String(fila[3] ?? ''),
     // Se muestra nombre / cantidad / monto en "Productos más vendidos hoy".
     monto: Number(fila[2]) || 0,
   }))
@@ -141,6 +143,24 @@ export function DashboardPage() {
         </div>
       </section>
 
+      {esDueno && data.avisos && Object.values(data.avisos).some(n => n > 0) && (
+        <section className="card p-4 text-sm" aria-labelledby="avisos-tienda">
+          <h2 id="avisos-tienda" className="mb-2 font-semibold">Pendientes de la tienda</h2>
+          <div className="flex flex-wrap gap-2" aria-live="polite">
+            {[
+              [data.avisos.vencidos, 'Lotes vencidos en Matriz', '/abasto'],
+              [data.avisos.proximos, 'Lotes por vencer en 30 días', '/abasto'],
+              [data.avisos.sucursales, 'Lotes vencidos o próximos en sucursales', '/sucursales'],
+              [data.avisos.cobros, 'Cobros por verificar', '/ventas'],
+              [data.avisos.turnos, 'Turnos abiertos de días anteriores', '/turnos'],
+            ].map(([n, etiqueta, ruta]) => Number(n) > 0 && (
+              <Link key={ruta + String(etiqueta)} to={String(ruta)} className="btn btn-ghost whitespace-normal text-left">
+                <strong className="text-amber-800 dark:text-amber-200">{n}</strong> {etiqueta}
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {accesoFinanciero && (
           <>
@@ -210,7 +230,7 @@ export function DashboardPage() {
       </div>
 
       <div className="grid gap-5 xl:grid-cols-[1fr_1.6fr]">
-        <SectionCard titulo="Productos más vendidos" subtitulo="Por cantidad vendida">
+        <SectionCard titulo="Productos con mayores ventas" subtitulo="Por importe vendido en pesos">
           <div className="h-72 p-4">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={top} layout="vertical" margin={{ top: 4, right: 16, left: 8, bottom: 0 }}>
@@ -222,14 +242,14 @@ export function DashboardPage() {
                   formatter={(
                     valor: unknown,
                     nombre: unknown,
-                    entrada: { payload?: { monto?: number } },
+                    entrada: { payload?: { cantidad?: string; unidad?: string } },
                   ) => [
-                    `${numero(valor)} pzas · ${dinero(entrada?.payload?.monto ?? 0)}`,
+                    `${dinero(valor)} · ${entrada.payload?.cantidad} ${entrada.payload?.unidad === 'granel' ? '' : entrada.payload?.unidad}`,
                     String(nombre),
                   ]}
                   contentStyle={{ borderRadius: 12, border: '1px solid #e8ecf3' }}
                 />
-                <Bar dataKey="cantidad" fill="#10b981" radius={[0, 8, 8, 0]} maxBarSize={20} />
+                <Bar dataKey="monto" name="Ventas" fill="#10b981" radius={[0, 8, 8, 0]} maxBarSize={20} />
               </BarChart>
             </ResponsiveContainer>
           </div>

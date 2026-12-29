@@ -6,16 +6,17 @@ import ctypes
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 LOCAL = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
 DATA = LOCAL / "MiniSuper" / "Datos"
 CONFIG = DATA / ".env"
-# Una actualización del esquema debe pasar por el asistente una vez.
+# Identifica instalaciones que ya pasaron por el alta del dueño.
 READY = DATA / "configurado-0005"
 PROJECT = "minisuper-instalado"
 CONTAINER = "minisuper_sqlserver"
@@ -67,7 +68,7 @@ def iniciar_docker() -> None:
         ejecutable = ruta_cli.parent.parent.parent / "Docker Desktop.exe"
         if not ejecutable.is_file():
             raise RuntimeError(
-                "Abre Docker Desktop y comprueba que esté instalado el motor Linux con WSL 2."
+                "Falta un componente. Vuelve a abrir el instalador de MiniSuper para repararlo."
             )
         subprocess.Popen([str(ejecutable)])
     limite = time.monotonic() + 180
@@ -76,14 +77,26 @@ def iniciar_docker() -> None:
             return
         time.sleep(2)
     raise RuntimeError(
-        "Docker no tiene activo el motor Linux. Abre Docker Desktop y completa su inicio."
+        "La tienda sigue esperando a Docker Desktop. Revisa si hay un aviso pendiente "
+        "en su ventana y pulsa Reintentar."
     )
 
 
 def cargar_configuracion() -> None:
     if not CONFIG.is_file():
+        if READY.exists():
+            raise RuntimeError(
+                "No se encontró la configuración de tu tienda. Para proteger los datos, "
+                "se detuvo el inicio. Solicita ayuda para recuperar la configuración."
+            )
         return
-    load_dotenv(CONFIG, override=True, interpolate=False)
+    valores = dotenv_values(CONFIG, interpolate=False)
+    if not all(valores.get(k) for k in ("DB_SERVER", "DB_NAME", "DB_USER", "DB_PASS", "DB_DOCKER_CONTAINER", "JWT_SECRET")):
+        raise RuntimeError(
+            "La configuración de la tienda está incompleta. Solicita ayuda para recuperarla. "
+            "Se conservaron los datos existentes."
+        )
+    os.environ.update({k: v for k, v in valores.items() if v is not None})
     os.environ["FACTURAS_COMPRAS_DIR"] = str(DATA / "Facturas")
     os.environ["RESPALDOS_BD_DIR"] = str(DATA / "Respaldos")
     os.environ["BACKUP_TASK_NAME"] = "Mini Super instalado - respaldo semanal"
@@ -94,16 +107,27 @@ def cargar_configuracion() -> None:
             os.environ["PATH"] = str(cli.parent) + os.pathsep + ruta
 
 
+def _puerto_nuevo() -> str:
+    """Elegir una sola vez el puerto local y conservarlo al volver a abrir la tienda."""
+    with socket.socket() as prueba:
+        try:
+            prueba.bind(("127.0.0.1", int(PORT)))
+        except OSError:
+            prueba.bind(("127.0.0.1", 0))
+        return str(prueba.getsockname()[1])
+
+
 def crear_configuracion() -> None:
     DATA.mkdir(parents=True, exist_ok=True)
-    if not CONFIG.exists():
+    if not CONFIG.exists() and not READY.exists():
+        puerto = _puerto_nuevo()
         valores = {
-            "DB_SERVER": f"127.0.0.1,{PORT}",
+            "DB_SERVER": f"127.0.0.1,{puerto}",
             "DB_NAME": DATABASE,
             "DB_USER": "sa",
             "DB_PASS": "Aa1!" + secrets.token_urlsafe(32),
             "JWT_SECRET": secrets.token_urlsafe(48),
-            "DB_DOCKER_PORT": PORT,
+            "DB_DOCKER_PORT": puerto,
             "DB_DOCKER_CONTAINER": CONTAINER,
             "MSSQL_PID": "Express",
             "COOKIE_SECURE": "auto",
@@ -118,9 +142,9 @@ def crear_configuracion() -> None:
 def preparar_base(archivo_compose: Path, avance) -> bool:
     from scripts import migrar
 
-    avance("Preparando la configuración local…")
+    avance("Preparando esta computadora para la tienda…")
     crear_configuracion()
-    avance("Iniciando Docker Desktop. Si es la primera vez, revisa su ventana…")
+    avance("Iniciando Docker Desktop. Si aparece una ventana con condiciones de uso, revísalas para continuar.")
     iniciar_docker()
     contenedor = os.environ["DB_DOCKER_CONTAINER"]
     if contenedor != CONTAINER:
@@ -133,19 +157,20 @@ def preparar_base(archivo_compose: Path, avance) -> bool:
         db.wait_for_db(40, 3)
         return _comprobar_tienda(os.environ["DB_NAME"])
     base = ["compose", "--project-name", PROJECT, "-f", str(archivo_compose)]
-    avance("Descargando o iniciando SQL Server. Esto puede tardar varios minutos…")
+    avance("Preparando el almacenamiento de la tienda. La primera descarga puede tardar varios minutos.")
     if docker([*base, "up", "-d", "--wait", "sqlserver"], 1800).returncode:
         raise RuntimeError(
-            f"SQL Server no inició. Comprueba Docker Desktop y que el puerto {PORT} esté libre."
+            "No se pudo preparar el almacenamiento. Comprueba tu conexión a internet "
+            "y el espacio disponible en el disco. Después pulsa Reintentar."
         )
-    avance("Creando el esquema de la tienda…")
+    avance("Preparando los registros de ventas, productos y empleados…")
     if docker([*base, "run", "--rm", "sql-init"], 300).returncode:
         raise RuntimeError(
-            "No se pudo crear el esquema. Consulta el registro del contenedor en Docker Desktop."
+            "No se pudieron preparar los registros de la tienda. Pulsa Reintentar."
         )
-    avance("Aplicando las migraciones…")
+    avance("Comprobando la versión de tu tienda…")
     if migrar.aplicar(DATABASE):
-        raise RuntimeError("No se pudieron aplicar las migraciones.")
+        raise RuntimeError("No se pudo actualizar la tienda. Pulsa Reintentar.")
     return _comprobar_tienda(DATABASE)
 
 

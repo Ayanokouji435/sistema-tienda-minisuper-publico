@@ -1,9 +1,11 @@
+import { useCierreModal } from '../ui/useCierreModal'
 /** Alta rápida de un producto escaneado que no existe en el catálogo. */
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Barcode, X } from 'lucide-react'
 import client, { errorMessage } from '../../api/client'
 import { useApi } from '../../api/useApi'
+import { rutaCatalogo } from '../../api/catalogos'
 import type { TableData } from '../../types'
 import { opcionesDesdeTabla, type ProductoCarrito } from './model'
 
@@ -36,19 +38,9 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
   const [error, setError] = useState('')
   const [guardando, setGuardando] = useState(false)
   const tituloId = useId()
-  const categorias = useApi<TableData>('/api/catalogos/categorias')
+  const categorias = useApi<TableData>(rutaCatalogo('categorias'))
 
-  useEffect(() => {
-    const alPresionar = (evento: KeyboardEvent) => {
-      if (evento.key !== 'Escape') return
-      // Es el diálogo superior: evita que Escape cierre también la venta que
-      // está detrás. En captura corre antes que el listener del Modal padre.
-      evento.stopImmediatePropagation()
-      if (!guardando) onCerrar()
-    }
-    window.addEventListener('keydown', alPresionar, true)
-    return () => window.removeEventListener('keydown', alPresionar, true)
-  }, [onCerrar, guardando])
+  const cerrarFondo = useCierreModal(onCerrar, { guardando, superior: true })
 
   const guardar = async (evento: FormEvent<HTMLFormElement>) => {
     evento.preventDefault()
@@ -109,9 +101,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
   return createPortal(
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-      onMouseDown={(evento) => {
-        if (evento.target === evento.currentTarget && !guardando) onCerrar()
-      }}
+      onMouseDown={cerrarFondo}
     >
       <div
         role="dialog"

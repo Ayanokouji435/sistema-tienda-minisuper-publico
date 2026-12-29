@@ -21,12 +21,11 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from backend.db import fetch_first_working, fetchall, fetchone, sql_cursor
+from backend import inventario, sql_comun
+from backend.db import fetchall, fetchone, sql_cursor
 from backend.fechas import get_cdmx_now_naive
 from backend.formatos import (
     format_qty_value,
-    format_stock_value,
-    format_table_cell_value,
     is_granel_unit,
     pretty_cols,
     safe_int,
@@ -35,9 +34,9 @@ from backend.permisos import AJUSTAR
 from desktop.qt.componentes import (
     SearchableComboBox,
     StatusBarLite,
-    apply_low_stock_alert,
     build_submenu_header,
     enhance_table_visuals,
+    llenar_tabla,
 )
 from desktop.qt.dialogos import (
     autorizar,
@@ -54,28 +53,33 @@ from desktop.qt.estilos import (
     DARK_TEXT,
     PAGE_TITLE_STYLE,
 )
-from desktop.qt.exportar import export_tables_to_excel, table_widget_to_rows
+from desktop.qt.exportar import exportar_tabla
 from desktop.qt.tareas import DataWorker, start_coalesced_worker
 
 logger = logging.getLogger(__name__)
 
 
-class InventoryView(QWidget):
-    """Vista de consulta de inventario con filtros, alertas y exportación."""
+class _TablaInventario(QWidget):
+    archivo_excel: str
+    titulo_excel: str
 
-    def __init__(self, parent=None, status: StatusBarLite | None = None, defer_load: bool = False):
+    def export_excel(self):
+        exportar_tabla(self, self.table, self.archivo_excel, self.titulo_excel)
+
+
+class _ConsultaConFiltro(_TablaInventario):
+    """Agrupa cambios de búsqueda para no consultar SQL por cada tecla."""
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.status = status
-        self.stock_filter = "ALL"
-        self._loaded = False
-        self._worker_inv = None
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(300)
         self._refresh_timer.timeout.connect(self.refresh)
 
+    def _crear_tabla(self, titulo):
         root = QVBoxLayout()
-        title = QLabel("📦 Inventario")
+        title = QLabel(titulo)
         title.setStyleSheet(PAGE_TITLE_STYLE)
         root.addWidget(build_submenu_header(title))
 
@@ -85,13 +89,7 @@ class InventoryView(QWidget):
         self.search.setPlaceholderText("nombre / marca / código de barras")
         self.search.textChanged.connect(self.schedule_refresh)
         top.addWidget(self.search, 4)
-        top.addWidget(QLabel("Filtro:"))
-        self.cmb_stock = SearchableComboBox()
-        self.cmb_stock.addItem("Todos", "ALL")
-        self.cmb_stock.addItem("Stock bajo (1-5)", "LOW")
-        self.cmb_stock.addItem("Agotados (0)", "OUT")
-        self.cmb_stock.currentIndexChanged.connect(self._on_filter_changed)
-        top.addWidget(self.cmb_stock)
+        self._agregar_filtros(top)
         self.btn_refresh = QPushButton("Actualizar")
         self.btn_refresh.clicked.connect(self.refresh)
         top.addWidget(self.btn_refresh)
@@ -110,8 +108,37 @@ class InventoryView(QWidget):
         root.addWidget(self.table)
 
         self.setLayout(root)
+
+    def _agregar_filtros(self, top):
+        """La consulta de empleados únicamente tiene búsqueda de texto."""
+
+    def schedule_refresh(self, *_):
+        self._refresh_timer.start()
+
+
+class InventoryView(_ConsultaConFiltro):
+    """Vista de consulta de inventario con filtros, alertas y exportación."""
+    archivo_excel = "inventario"
+    titulo_excel = "Inventario"
+
+    def __init__(self, parent=None, status: StatusBarLite | None = None, defer_load: bool = False):
+        super().__init__(parent)
+        self.status = status
+        self.stock_filter = "ALL"
+        self._loaded = False
+        self._worker_inv = None
+        self._crear_tabla("📦 Inventario")
         if not defer_load:
             self.refresh()
+
+    def _agregar_filtros(self, top):
+        top.addWidget(QLabel("Filtro:"))
+        self.cmb_stock = SearchableComboBox()
+        self.cmb_stock.addItem("Todos", "ALL")
+        self.cmb_stock.addItem("Stock bajo (1-5)", "LOW")
+        self.cmb_stock.addItem("Agotados (0)", "OUT")
+        self.cmb_stock.currentIndexChanged.connect(self._on_filter_changed)
+        top.addWidget(self.cmb_stock)
 
     def _on_filter_changed(self):
         self.stock_filter = str(self.cmb_stock.currentData())
@@ -125,35 +152,12 @@ class InventoryView(QWidget):
         self.stock_filter = mode
         self.refresh()
 
-    def schedule_refresh(self, *_):
-        """Agrupa cambios rapidos de busqueda para no consultar SQL por cada tecla."""
-        self._refresh_timer.start()
-
     def refresh(self):
         """Recarga el inventario en un hilo secundario para no congelar la UI."""
         self._loaded = True
-        q = (self.search.text() or "").strip()
-        like = f"%{q}%"
-        extra = ""
-        if self.stock_filter == "LOW":
-            extra = " AND p.stock BETWEEN 1 AND 5"
-        elif self.stock_filter == "OUT":
-            extra = " AND p.stock = 0"
-
-        sql = f"""
-            SELECT TOP 1000
-                p.id_producto, p.nombre, p.unidad_medida, p.codigo_barras, p.marca,
-                c.nombre AS categoria,
-                p.precio_venta, p.stock, p.activo
-            FROM dbo.producto p
-            LEFT JOIN dbo.categoria c ON c.id_categoria = p.id_categoria
-            WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
-              AND (? = '' OR p.nombre LIKE ? OR p.marca LIKE ? OR p.codigo_barras LIKE ?){extra}
-            ORDER BY p.nombre;
-        """
         if self.status:
             self.status.info("Cargando inventario…")
-        worker = DataWorker(fetchall, sql, (q, like, like, like))
+        worker = DataWorker(inventario.productos, self.search.text(), self.stock_filter)
         start_coalesced_worker(
             self,
             "_worker_inv",
@@ -165,33 +169,15 @@ class InventoryView(QWidget):
     def _apply_inventory_data(self, result):
         """Rellena la tabla de inventario con los datos del worker."""
         cols, rows = result
-        self.table.setUpdatesEnabled(False)
-        try:
-            self.table.setColumnCount(len(cols))
-            self.table.setHorizontalHeaderLabels(pretty_cols(cols))
-            self.table.setRowCount(len(rows))
-            for r, row in enumerate(rows):
-                row_values = list(row)
-                row_map = {cols[i]: row[i] for i in range(len(cols))}
-                for c, val in enumerate(row):
-                    shown = format_table_cell_value(cols[c], val, row_map)
-                    self.table.setItem(r, c, QTableWidgetItem(shown))
-                apply_low_stock_alert(self.table, cols, r, row_values)
-            self.table.resizeColumnsToContents()
-            self.table.horizontalHeader().setStretchLastSection(True)
-        finally:
-            self.table.setUpdatesEnabled(True)
+        llenar_tabla(self.table, cols, rows, alertas=True)
         if self.status:
             self.status.info("Inventario actualizado.")
 
-    def export_excel(self):
-        """Exporta la información actual de `InventoryView` a un archivo Excel."""
-        headers, rows = table_widget_to_rows(self.table)
-        export_tables_to_excel(self, "inventario", [("Inventario", headers, rows, False)])
 
-
-class MovementView(QWidget):
+class MovementView(_TablaInventario):
     """Vista de movimientos de inventario para seguimiento de entradas, salidas y ajustes."""
+    archivo_excel = "movimientos"
+    titulo_excel = "Movimientos"
 
     def __init__(self, parent=None, status: StatusBarLite | None = None, defer_load: bool = False):
         super().__init__(parent)
@@ -277,49 +263,7 @@ class MovementView(QWidget):
         if self.status:
             self.status.info("Cargando movimientos…")
 
-        def _load():
-            return fetch_first_working(
-                [
-                    (
-                        """
-                    SELECT TOP 3000
-                        ROW_NUMBER() OVER (ORDER BY fecha DESC, id_movimiento DESC) AS id_movimiento,
-                        fecha, producto, unidad_medida, tipo, cantidad,
-                        referencia_tipo, referencia_id, empleado, nota
-                    FROM dbo.v_movimientos_inventario
-                    ORDER BY fecha DESC, referencia_id DESC;
-                """,
-                        (),
-                    ),
-                    (
-                        """
-                    SELECT TOP 3000
-                        ROW_NUMBER() OVER (ORDER BY mi.fecha DESC, mi.id_movimiento DESC) AS id_movimiento,
-                        mi.fecha, p.nombre AS producto, p.unidad_medida, mi.tipo, mi.cantidad,
-                        mi.referencia_tipo, mi.referencia_id, e.nombre AS empleado, mi.nota
-                    FROM dbo.movimiento_inventario mi
-                    LEFT JOIN dbo.producto p ON p.id_producto = mi.id_producto
-                    LEFT JOIN dbo.empleado e ON e.id_empleado = mi.id_empleado
-                    ORDER BY mi.fecha DESC, mi.referencia_id DESC;
-                """,
-                        (),
-                    ),
-                ],
-                [
-                    "id_movimiento",
-                    "fecha",
-                    "producto",
-                    "unidad_medida",
-                    "tipo",
-                    "cantidad",
-                    "referencia_tipo",
-                    "referencia_id",
-                    "empleado",
-                    "nota",
-                ],
-            )
-
-        worker = DataWorker(_load)
+        worker = DataWorker(inventario.movimientos)
         start_coalesced_worker(
             self,
             "_worker_mov",
@@ -433,14 +377,11 @@ class MovementView(QWidget):
         finally:
             self.table.setUpdatesEnabled(True)
 
-    def export_excel(self):
-        """Exporta la información actual de `MovementView` a un archivo Excel."""
-        headers, rows = table_widget_to_rows(self.table)
-        export_tables_to_excel(self, "movimientos", [("Movimientos", headers, rows, False)])
 
-
-class EmployeeConsultView(QWidget):
+class EmployeeConsultView(_ConsultaConFiltro):
     """Vista de consulta de empleados con exportación y filtros."""
+    archivo_excel = "consulta_productos"
+    titulo_excel = "Consulta productos"
 
     def __init__(
         self,
@@ -455,60 +396,14 @@ class EmployeeConsultView(QWidget):
         self.ver_stock = ver_stock
         self._loaded = False
         self._worker_consult = None
-        self._refresh_timer = QTimer(self)
-        self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.setInterval(300)
-        self._refresh_timer.timeout.connect(self.refresh)
-
-        root = QVBoxLayout()
-        title = QLabel("Consulta de productos")
-        title.setStyleSheet(PAGE_TITLE_STYLE)
-        root.addWidget(build_submenu_header(title))
-
-        top = QHBoxLayout()
-        top.addWidget(QLabel("Buscar:"))
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("nombre / marca / código de barras")
-        self.search.textChanged.connect(self.schedule_refresh)
-        top.addWidget(self.search, 4)
-        self.btn_refresh = QPushButton("Actualizar")
-        self.btn_refresh.clicked.connect(self.refresh)
-        top.addWidget(self.btn_refresh)
-        self.btn_export = QPushButton("Exportar a Excel")
-        self.btn_export.clicked.connect(self.export_excel)
-        top.addWidget(self.btn_export)
-        root.addLayout(top)
-
-        self.table = QTableWidget()
-        enhance_table_visuals(self.table)
-        self.table.setAlternatingRowColors(True)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.verticalHeader().setVisible(False)
-        root.addWidget(self.table)
-
-        self.setLayout(root)
+        self._crear_tabla("Consulta de productos")
         if not defer_load:
             self.refresh()
-
-    def schedule_refresh(self, *_):
-        """Agrupa busquedas rapidas para no bloquear la UI por cada tecla."""
-        self._refresh_timer.start()
 
     def refresh(self):
         """Recarga la información visible de `EmployeeConsultView`."""
         self._loaded = True
-        q = (self.search.text() or "").strip()
-        like = f"%{q}%"
-        stock = ", stock" if self.ver_stock else ""
-        sql = f"""
-            SELECT TOP 1000 id_producto, nombre, unidad_medida, codigo_barras, marca, precio_venta{stock}, activo
-            FROM dbo.producto
-            WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0 AND (? = '' OR nombre LIKE ? OR marca LIKE ? OR codigo_barras LIKE ?)
-            ORDER BY nombre;
-        """
-        worker = DataWorker(fetchall, sql, (q, like, like, like))
+        worker = DataWorker(inventario.consulta_productos, self.search.text(), ver_stock=self.ver_stock)
         start_coalesced_worker(
             self,
             "_worker_consult",
@@ -520,34 +415,16 @@ class EmployeeConsultView(QWidget):
     def _apply_consult_data(self, result):
         """Rellena la consulta en tabla sin repintar por cada celda."""
         cols, rows = result
-        self.table.setUpdatesEnabled(False)
-        try:
-            self.table.setColumnCount(len(cols))
-            self.table.setHorizontalHeaderLabels(pretty_cols(cols))
-            self.table.setRowCount(len(rows))
-            for r, row in enumerate(rows):
-                row_map = {cols[i]: row[i] for i in range(len(cols))}
-                for c, val in enumerate(row):
-                    shown = format_table_cell_value(cols[c], val, row_map)
-                    self.table.setItem(r, c, QTableWidgetItem(shown))
-            self.table.resizeColumnsToContents()
-            self.table.horizontalHeader().setStretchLastSection(True)
-        finally:
-            self.table.setUpdatesEnabled(True)
+        llenar_tabla(self.table, cols, rows)
 
         if self.status:
             self.status.info("Consulta actualizada.")
 
-    def export_excel(self):
-        """Exporta la información actual de `EmployeeConsultView` a un archivo Excel."""
-        headers, rows = table_widget_to_rows(self.table)
-        export_tables_to_excel(
-            self, "consulta_productos", [("Consulta productos", headers, rows, False)]
-        )
 
-
-class InventoryAdjustmentView(QWidget):
+class InventoryAdjustmentView(_TablaInventario):
     """Vista para aplicar ajustes manuales de inventario con trazabilidad."""
+    archivo_excel = "ajustes_inventario"
+    titulo_excel = "Ajustes"
 
     # Descripción de cada tipo de ajuste: visible en pantalla para orientar al usuario
     _TIPO_INFO: ClassVar[dict[str, tuple[str, str]]] = {
@@ -746,7 +623,7 @@ class InventoryAdjustmentView(QWidget):
             )
             if row:
                 unit = row[0]
-                stock_txt = format_stock_value(row[1], unit)
+                stock_txt = format_qty_value(row[1], unit)
                 self.lbl_stock_actual.setText(f"Stock actual: {stock_txt}")
             else:
                 self.lbl_stock_actual.setText("Stock actual: —")
@@ -851,7 +728,7 @@ class InventoryAdjustmentView(QWidget):
                 + " porque el stock actual de "
                 + nombre
                 + " es "
-                + format_stock_value(current_stock, unit)
+                + format_qty_value(current_stock, unit)
                 + ".\n\nReduce la cantidad (máximo: "
                 + format_qty_value(current_stock, unit)
                 + ").",
@@ -869,9 +746,9 @@ class InventoryAdjustmentView(QWidget):
                 + " al producto "
                 + nombre
                 + ".\nStock actual: "
-                + format_stock_value(current_stock, unit)
+                + format_qty_value(current_stock, unit)
                 + "\nStock resultante: "
-                + format_stock_value(new_stock, unit)
+                + format_qty_value(new_stock, unit)
                 + "\n\n¿La cantidad es correcta?",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
@@ -890,13 +767,13 @@ class InventoryAdjustmentView(QWidget):
                 + nombre
                 + "\n"
                 + "Stock actual:     "
-                + format_stock_value(current_stock, unit)
+                + format_qty_value(current_stock, unit)
                 + "\n"
                 + "Cantidad restada: "
                 + format_qty_value(qty, unit)
                 + "\n"
                 + "Stock resultante: "
-                + format_stock_value(new_stock, unit)
+                + format_qty_value(new_stock, unit)
             )
             if not confirm_action(
                 self,
@@ -919,9 +796,7 @@ class InventoryAdjustmentView(QWidget):
                         "El producto cambió. Actualiza las existencias y vuelve a intentarlo."
                     )
                 cur.execute(
-                    "INSERT dbo.inventario_ajuste"
-                    "(fecha, id_producto, id_empleado, tipo, cantidad, nota, creado_por) "
-                    "OUTPUT INSERTED.id_ajuste VALUES(?, ?, ?, ?, ?, ?, ?);",
+                    sql_comun.INSERTAR_AJUSTE,
                     (
                         fecha,
                         int(pid),
@@ -957,14 +832,14 @@ class InventoryAdjustmentView(QWidget):
             + tipo_label
             + "\n"
             + "Stock anterior: "
-            + format_stock_value(current_stock, unit)
+            + format_qty_value(current_stock, unit)
             + "\n"
             + "Cantidad:       "
             + signo
             + format_qty_value(abs(signed_qty), unit)
             + "\n"
             + "Stock nuevo:    "
-            + format_stock_value(new_stock, unit),
+            + format_qty_value(new_stock, unit),
         )
         self.txt_nota.clear()
         self._sync_product_info()
@@ -974,9 +849,9 @@ class InventoryAdjustmentView(QWidget):
                 "Ajuste aplicado: "
                 + nombre
                 + "  "
-                + format_stock_value(current_stock, unit)
+                + format_qty_value(current_stock, unit)
                 + " -> "
-                + format_stock_value(new_stock, unit)
+                + format_qty_value(new_stock, unit)
             )
 
     def refresh(self):
@@ -1000,24 +875,6 @@ class InventoryAdjustmentView(QWidget):
         """,
             (fecha_ini, fecha_fin),
         )
-        self.table.setUpdatesEnabled(False)
-        try:
-            self.table.setColumnCount(len(cols))
-            self.table.setHorizontalHeaderLabels(pretty_cols(cols))
-            self.table.setRowCount(len(rows))
-            for r, row in enumerate(rows):
-                row_map = {cols[i]: row[i] for i in range(len(cols))}
-                for c, val in enumerate(row):
-                    shown = format_table_cell_value(cols[c], val, row_map)
-                    self.table.setItem(r, c, QTableWidgetItem(shown))
-            self.table.resizeColumnsToContents()
-            self.table.horizontalHeader().setStretchLastSection(True)
-        finally:
-            self.table.setUpdatesEnabled(True)
+        llenar_tabla(self.table, cols, rows)
         if self.status:
             self.status.info("Ajustes de inventario actualizados.")
-
-    def export_excel(self):
-        """Exporta la información actual de `InventoryAdjustmentView` a un archivo Excel."""
-        headers, rows = table_widget_to_rows(self.table)
-        export_tables_to_excel(self, "ajustes_inventario", [("Ajustes", headers, rows, False)])

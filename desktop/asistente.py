@@ -264,7 +264,7 @@ class Asistente:
         self.pagina(
             "3 DE 3",
             "Usuarios adicionales",
-            "Cada persona tendrá su propia contraseña y permisos según su rol. Puedes terminar ahora y agregar usuarios después desde Empleados.",
+            "Este paso es opcional. Si solo vas a usar la caja tú, pulsa Guardar y terminar. Puedes agregar más usuarios después desde Empleados.",
         )
         self.equipo.pack(fill="x")
         self.atras.configure(command=self.mostrar_cuenta)
@@ -358,6 +358,7 @@ class Asistente:
         )
 
     def preparar(self) -> None:
+        self.progreso = "Comprobando la instalación…"
         self.pagina("INSTALACIÓN", "Preparamos tu tienda", "Comprobando la instalación…")
         self.esperar(
             self.trabajador.submit(runtime.preparar_base, self.compose, self.avance), False
@@ -390,12 +391,14 @@ class Asistente:
                     self.mostrar_equipo()
                 else:
                     self.continuar.configure(state="normal")
-                if isinstance(exc, (ValueError, RuntimeError, SystemExit)):
+                if isinstance(exc, (ValueError, RuntimeError)) or (
+                    isinstance(exc, SystemExit) and guardando and "SQL Server" not in str(exc)
+                ):
                     self.aviso.configure(text=str(exc))
                 else:
                     LOG.exception("Falló la configuración")
                     self.aviso.configure(
-                        text="No se pudo completar la configuración. Revisa el registro e inténtalo de nuevo."
+                        text="No se pudo completar este paso. Revisa la conexión a internet y vuelve a intentarlo. Si se repite, solicita ayuda con la instalación."
                     )
                 return
             self.listo = True

@@ -3,56 +3,41 @@
 from __future__ import annotations
 
 import logging
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from uuid import UUID
 from typing import Annotated, Any
 
-import pyodbc
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, field_validator
 
-from .. import db, formatos, operaciones, tickets
-from ..auth import require_any_permission, require_permission
+from .. import carritos, cobros, db, fechas, formatos, lotes, operaciones, ordenes, tickets, turnos, sql_comun
+from ..auth import Administrador, require_any_permission, require_permission
+from ..autorizaciones import Descuento, autorizar, confirmar_dueno
+from .. import fidelidad
 from ..bootstrap import estado_granel
 from ..errors import mensaje_bd_seguro
 from ..permisos import PRECIO_LIBRE
-from ..productos import insertar_producto
-from ..utils import json_safe, ocultar_columnas, table_payload
+from ..productos import categoria_general, insertar_producto
+from ..promociones import mejor_promocion
+from ..utils import numero_finito, json_safe, ocultar_columnas, table_payload
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["ventas_write"])
 
-PRODUCTOS_CARRITO_SQL = """
-    SELECT p.id_producto AS id, p.nombre, p.precio_venta, p.stock,
+PRODUCTOS_CARRITO_SQL = f"""
+    SELECT p.id_producto AS id, p.nombre, p.precio_venta,
+           CASE WHEN p.stock > salidas.cantidad THEN p.stock - salidas.cantidad ELSE 0 END AS stock,
            p.precio_compra, p.costo_promedio,
            p.unidad_medida, p.codigo_barras, p.marca,
            CASE WHEN LOWER(LTRIM(RTRIM(p.unidad_medida)))='granel' THEN 1 ELSE 0 END AS es_granel
     FROM dbo.producto p
-    WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
+    LEFT JOIN ({lotes.RESERVAS_SQL}) r ON r.id_producto=p.id_producto
+    CROSS APPLY (SELECT ISNULL(r.reservado,0) + ISNULL((SELECT SUM(l.saldo) FROM dbo.lote_producto l
+                 WHERE l.id_producto=p.id_producto AND l.caducidad<?),0) AS cantidad) salidas
+    WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0 AND p.activo=1
     ORDER BY p.nombre;
-"""
-
-# Promociones vigentes del producto.
-# La vista ya filtra vigencia/activa; la segunda consulta es el fallback cuando la
-# vista no existe en una instalación antigua.
-VISTA_PROMOS_ACTIVAS_SQL = """
-    SELECT id_promocion, promo_nombre, tipo, valor, cantidad_min
-    FROM dbo.v_promos_activas_producto
-    WHERE id_producto=? AND ? >= ISNULL(cantidad_min,1)
-    ORDER BY cantidad_min DESC, id_promocion DESC;
-"""
-
-PROMOS_ACTIVAS_FALLBACK_SQL = """
-    SELECT p.id_promocion, p.nombre AS promo_nombre, p.tipo, p.valor, pd.cantidad_min
-    FROM dbo.promocion p
-    INNER JOIN dbo.promocion_detalle pd ON pd.id_promocion = p.id_promocion
-    WHERE pd.id_producto=?
-      AND p.activa=1
-      AND ISNULL(p.id_estatus,1)=1
-      AND ISNULL(p.eliminado,0)=0
-      AND CONVERT(date, GETDATE()) BETWEEN p.fecha_inicio AND p.fecha_fin
-      AND ? >= ISNULL(pd.cantidad_min,1)
-    ORDER BY pd.cantidad_min DESC, p.id_promocion DESC;
 """
 
 _PROMO_VACIA: dict[str, Any] = {
@@ -64,66 +49,30 @@ _PROMO_VACIA: dict[str, Any] = {
     "descuento_aplicado": 0.0,
 }
 
-CLIENTES_OPCIONES_SQL = """
-    SELECT id_cliente AS id, nombre
-    FROM dbo.cliente
-    WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-    ORDER BY nombre;
-"""
-
-PROVEEDORES_OPCIONES_SQL = """
-    SELECT id_proveedor AS id, nombre
-    FROM dbo.proveedor
-    WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-    ORDER BY nombre;
-"""
-
-
 def _cantidad_entera(value: Any) -> int:
-    """Convierte una cantidad a entero positivo; rechaza bool, decimales y no finitos."""
-    if value is None or isinstance(value, bool):
-        raise ValueError("La cantidad debe ser un entero positivo.")
-    try:
-        numero = Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        raise ValueError("La cantidad debe ser un entero positivo.")
-    if not numero.is_finite() or numero != numero.to_integral_value() or numero <= 0:
-        raise ValueError("La cantidad debe ser un entero positivo.")
+    mensaje = "La cantidad debe ser un entero positivo."
+    numero = numero_finito(value, mensaje)
+    if numero != numero.to_integral_value() or numero <= 0:
+        raise ValueError(mensaje)
     return int(numero)
 
 
 def _importe_finito(value: Any) -> float:
-    """Acepta sólo importes numéricos finitos; rechaza bool, NaN e infinito."""
-    if value is None or isinstance(value, bool):
-        raise ValueError("El importe no es válido.")
-    try:
-        numero = Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        raise ValueError("El importe no es válido.")
-    if not numero.is_finite():
-        raise ValueError("El importe no es válido.")
-    return float(numero)
+    return float(numero_finito(value, "El importe no es válido."))
+
+
+CantidadEntera = Annotated[int, BeforeValidator(_cantidad_entera)]
+ImporteFinito = Annotated[float, BeforeValidator(_importe_finito)]
 
 
 class DetalleVentaItem(BaseModel):
     """Partida de una venta."""
 
     id_producto: int
-    cantidad: int
-    precio: float
+    cantidad: CantidadEntera
+    precio: ImporteFinito
     id_promocion: int | None = None
     descuento_aplicado: float = 0.0
-
-    @field_validator("cantidad", mode="before")
-    @classmethod
-    def _validar_cantidad(cls, value: Any) -> int:
-        return _cantidad_entera(value)
-
-    @field_validator("precio", mode="before")
-    @classmethod
-    def _validar_precio(cls, value: Any) -> float:
-        return _importe_finito(value)
-
 
 class VentaCreateRequest(BaseModel):
     """Cuerpo para registrar una venta."""
@@ -131,6 +80,17 @@ class VentaCreateRequest(BaseModel):
     id_cliente: int | None = None
     metodo_pago: str
     pago_recibido: float | None = None
+    total_esperado: Decimal | None = Field(default=None, ge=0, decimal_places=2)
+    efectivo_mixto: Decimal = Field(default=Decimal(0), ge=0, max_digits=12, decimal_places=2)
+    efectivo_separado: bool = Field(default=False, strict=True)
+    carrito: carritos.Referencia | None = None
+    autorizacion: Descuento | None = None
+    puntos: int = Field(default=0, ge=0, le=999999999999, strict=True)
+    referencia_pago: str = Field(default="", max_length=64)
+    pago_verificado: bool = Field(default=False, strict=True)
+    version_cobros: str = Field(default="", max_length=32)
+    intento_point: UUID | None = None
+    intento_caja: UUID | None = None
     detalle: list[DetalleVentaItem]
 
     @field_validator("pago_recibido", mode="before")
@@ -160,19 +120,12 @@ class DetalleCompraItem(BaseModel):
     """Partida de una compra."""
 
     id_producto: int
-    cantidad: int
-    costo: float
+    cantidad: CantidadEntera
+    costo: ImporteFinito
     tipo_unidad_compra: str = "pieza"
-
-    @field_validator("cantidad", mode="before")
-    @classmethod
-    def _validar_cantidad(cls, value: Any) -> int:
-        return _cantidad_entera(value)
-
-    @field_validator("costo", mode="before")
-    @classmethod
-    def _validar_costo(cls, value: Any) -> float:
-        return _importe_finito(value)
+    piezas_por_unidad: int = Field(default=1, ge=1, le=99999, strict=True)
+    lote: str = Field(default="", max_length=60)
+    caducidad: date | None = None
 
     @field_validator("tipo_unidad_compra")
     @classmethod
@@ -187,6 +140,7 @@ class CompraCreateRequest(BaseModel):
     """Cuerpo para registrar una compra."""
 
     id_proveedor: int
+    a_credito: bool = Field(default=False, strict=True)
     numero_factura: str | None = Field(default=None, max_length=MAX_LONGITUD_FACTURA)
     detalle: list[DetalleCompraItem]
 
@@ -205,22 +159,10 @@ def _error_sql(exc: Exception, operacion: str) -> HTTPException:
 
 
 def _decimal_finito(valor: Any, campo: str) -> Decimal:
-    """Convierte a Decimal rechazando nulos, booleanos, NaN e infinitos."""
-    if valor is None or isinstance(valor, bool):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=f"{campo} no es válido."
-        )
     try:
-        numero = Decimal(str(valor))
-    except (InvalidOperation, ValueError):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=f"{campo} no es válido."
-        )
-    if not numero.is_finite():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=f"{campo} no es válido."
-        )
-    return numero
+        return numero_finito(valor, f"{campo} no es válido.")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 def _exigir_granel_migrado(unidad_medida: str | None) -> None:
@@ -285,65 +227,11 @@ def _producto_para_operacion(
     return _decimal_finito(row[0], "El precio de catálogo"), str(row[1] or "pieza"), int(row[2])
 
 
-def _mejor_promocion(
-    cur: Any,
-    id_producto: int,
-    cantidad: int,
-    precio_ui: Decimal,
-    unidad_medida: str | None,
-) -> dict[str, Any] | None:
-    """Devuelve la promoción activa con mayor descuento, usando la conexión de la operación."""
-    if id_producto <= 0 or cantidad <= 0:
-        return None
+def _mejor_promocion(cur, id_producto, cantidad, precio_ui, unidad_medida):
     try:
-        cur.execute(VISTA_PROMOS_ACTIVAS_SQL, (id_producto, cantidad))
-        rows = cur.fetchall()
-        cols = [str(col[0]).strip().lower() for col in (cur.description or [])]
-    except pyodbc.ProgrammingError:
-        try:
-            cur.execute(PROMOS_ACTIVAS_FALLBACK_SQL, (id_producto, cantidad))
-            rows = cur.fetchall()
-            cols = [str(col[0]).strip().lower() for col in (cur.description or [])]
-        except Exception as exc:
-            logger.exception("No se pudieron consultar promociones activas")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="No se pudieron consultar las promociones activas; no se guardó la operación.",
-            ) from exc
-
-    if not rows:
-        return None
-
-    subtotal = operaciones.base_linea(cantidad, unidad_medida, precio_ui)
-    mejor: dict[str, Any] | None = None
-    mejor_desc = Decimal(0)
-    for row in rows:
-        rec = {cols[i]: row[i] for i in range(len(cols))}
-        tipo = str(rec.get("tipo") or "").strip().upper()
-        valor = _decimal_finito(rec.get("valor"), "El valor de la promoción")
-        if subtotal <= 0 or valor <= 0:
-            descuento = Decimal(0)
-        elif tipo == "PORCENTAJE":
-            # Una promoción mal capturada (>100 %) no debe regalar la venta.
-            descuento = min(
-                (subtotal * valor / Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
-                subtotal,
-            )
-        elif tipo == "FIJO":
-            descuento = min(valor, subtotal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        else:
-            continue
-        if descuento > mejor_desc:
-            mejor_desc = descuento
-            mejor = {
-                "id_promocion": formatos.safe_int(rec.get("id_promocion")) or None,
-                "promo_nombre": str(rec.get("promo_nombre") or "").strip(),
-                "tipo": tipo,
-                "valor": valor,
-                "cantidad_min": formatos.safe_int(rec.get("cantidad_min"), 1),
-                "descuento_aplicado": descuento,
-            }
-    return mejor if mejor_desc > 0 else None
+        return mejor_promocion(cur, id_producto, cantidad, precio_ui, unidad_medida)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 def _dato_promocion(promo: dict[str, Any] | None) -> dict[str, Any]:
@@ -371,7 +259,7 @@ def productos_para_carrito(
 ) -> dict[str, Any]:
     """Productos activos para el carrito de ventas o la captura de compras."""
     try:
-        cols, rows = db.fetchall(PRODUCTOS_CARRITO_SQL)
+        cols, rows = db.fetchall(PRODUCTOS_CARRITO_SQL, (fechas.get_cdmx_now_naive().date(),))
     except Exception as exc:
         raise _error_sql(exc, "listar los productos") from exc
     tabla = table_payload(cols, rows)
@@ -407,7 +295,7 @@ def promociones_activas(
         precio_db, unidad_db, _ = _producto_para_operacion(
             cur, id_producto, status.HTTP_404_NOT_FOUND
         )
-        unidad_final = str(unidad).strip() if unidad else unidad_db
+        unidad_final = unidad_db
         if precio is None:
             precio_final = _catalogo_ui(precio_db, unidad_final)
         else:
@@ -431,7 +319,7 @@ def clientes_opciones(
 ) -> dict[str, Any]:
     """Clientes activos para el selector de ventas."""
     try:
-        cols, rows = db.fetchall(CLIENTES_OPCIONES_SQL)
+        cols, rows = db.fetchall(sql_comun.CLIENTES)
     except Exception as exc:
         raise _error_sql(exc, "listar los clientes") from exc
     return table_payload(cols, rows)
@@ -443,13 +331,134 @@ def proveedores_opciones(
 ) -> dict[str, Any]:
     """Proveedores activos para el selector de compras."""
     try:
-        cols, rows = db.fetchall(PROVEEDORES_OPCIONES_SQL)
+        cols, rows = db.fetchall(sql_comun.PROVEEDORES)
     except Exception as exc:
         raise _error_sql(exc, "listar los proveedores") from exc
     return table_payload(cols, rows)
 
 
-METODOS_PAGO = frozenset({"EFECTIVO", "TARJETA", "TRANSFERENCIA"})
+METODOS_PAGO = frozenset({"EFECTIVO", "TARJETA", "TRANSFERENCIA", "CREDITO"})
+
+
+@router.get("/api/ventas/monedero/{cliente}")
+def monedero(cliente: int, user: Annotated[dict, Depends(require_permission("puede_crear_ventas"))]):
+    fila = db.fetchone("SELECT porcentaje,saldo FROM dbo.v_monedero WHERE id_cliente=?", (cliente,))
+    return {"saldo": fila[1], "porcentaje": float(fila[0])} if fila else {"saldo": 0, "porcentaje": 0}
+
+
+@router.get("/api/ventas/cobros")
+def opciones_cobro(
+    response: Response,
+    _user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_ventas"))],
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    with db.sql_cursor() as cur:
+        datos = cobros.leer(cur)
+        previo = turnos.ultimo(cur, _user["id_empleado"])
+    return {**cobros.para_caja(datos), "turno_cerrado": bool(previo and previo.cierre)}
+
+
+Cajero = Annotated[dict[str, Any], Depends(require_permission("puede_crear_ventas"))]
+
+
+@router.get("/api/ventas/suspendidas")
+def suspendidas(user: Cajero):
+    return carritos.listar(user["id_empleado"])
+
+
+@router.post("/api/ventas/suspendidas")
+def suspender(datos: carritos.Borrador, user: Cajero):
+    return carritos.guardar(datos, user["id_empleado"])
+
+
+@router.post("/api/ventas/suspendidas/descartar")
+def descartar(datos: carritos.Referencia, user: Cajero):
+    with db.sql_cursor(commit=True) as cur:
+        carritos.finalizar(cur, user["id_empleado"], datos, "DESCARTADO")
+    return {"ok": True}
+
+
+@router.get("/api/ventas/reembolsos/pendientes")
+def reembolsos_pendientes(user: Administrador, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    columnas, filas = db.fetchall(
+        "SELECT id_venta,proveedor,efectivo,electronico,id_turno FROM dbo.reembolso_proveedor "
+        "WHERE estado='PENDIENTE' ORDER BY creado"
+    )
+    return json_safe(db.filas_como_dict(columnas, filas))
+
+
+@router.get("/api/ventas/cobros/pendientes")
+def pendientes(user: Cajero, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ordenes.pendientes(user)
+
+
+@router.get("/api/ventas/cobros/recientes")
+def cobros_recientes(user: Cajero, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ordenes.recientes(user)
+
+
+@router.post("/api/ventas/cobros/automaticos")
+def iniciar_cobro(request: VentaCreateRequest, user: Cajero):
+    venta = _procesar_venta(request, user, cotizar=True)
+    return ordenes.iniciar(user["id_empleado"], venta)
+
+
+@router.get("/api/ventas/intentos/{intento}")
+def consultar_intento(intento: UUID, user: Cajero, response: Response):
+    """Recupera el resultado de un envío sin repetir la venta ni llamar al proveedor."""
+    response.headers["Cache-Control"] = "no-store"
+    fila = db.fetchone(
+        "SELECT i.orden,i.carrito,o.estado,COALESCE(i.id_venta,o.id_venta) id_venta,"
+        "v.total,v.cambio,v.metodo_pago FROM dbo.intento_caja i "
+        "LEFT JOIN dbo.orden_cobro o ON o.orden=i.orden "
+        "LEFT JOIN dbo.venta v ON v.id_venta=COALESCE(i.id_venta,o.id_venta) "
+        "WHERE i.intento=? AND i.empleado=?", (str(intento), user["id_empleado"]),
+    )
+    if not fila:
+        return None
+    orden, carrito, estado, venta, total, cambio, metodo = fila
+    return {"estado": estado or "REGISTRADA", "orden": orden, "suspendida": bool(carrito),
+            "id_venta": venta, "total": float(total) if total is not None else None,
+            "cambio": float(cambio) if metodo == "EFECTIVO" and cambio is not None else None}
+
+
+class AclaracionPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: SecretStr = Field(exclude=True)
+    folio: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{2,63}$")
+    sin_cargo: bool = Field(strict=True)
+
+
+@router.post("/api/ventas/cobros/{orden}/aclarar-point")
+def aclarar_point(orden: str, solicitud: AclaracionPoint, user: Administrador):
+    if not solicitud.sin_cargo or len(orden) != 32 or not orden.isalnum():
+        raise HTTPException(422, "Confirma con Mercado Pago que la orden no se creó y no hubo cargo.")
+    confirmar_dueno(user, solicitud.password, "aclaracion_point")
+    with db.sql_cursor(commit=True) as cur:
+        cur.execute(
+            "UPDATE dbo.orden_cobro SET estado='VENCIDA' WHERE orden=? AND estado='PENDIENTE' "
+            "AND terminal_point IS NOT NULL AND solicitud=? AND creada<=DATEADD(minute,-30,SYSUTCDATETIME())",
+            orden, "LOCAL-" + orden,
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(409, "Solo se puede aclarar un intento sin ID de Point tras 30 minutos. Actualiza Ventas.")
+        carritos.resolver_orden(cur, orden)
+        cur.execute(
+            "INSERT dbo.auth_auditoria(usuario,accion,exito,ip,detalle,fecha) "
+            "VALUES (?,'aclaracion_point',1,'local',?,SYSUTCDATETIME())",
+            user["usuario"], f"Orden {orden} sin cargo. Aclaración {solicitud.folio}",
+        )
+    return {"estado": "VENCIDA"}
+
+
+@router.post("/api/ventas/cobros/{orden}/verificar")
+def verificar_cobro(orden: str, user: Cajero, mostrar_qr: bool = False, id_point: str | None = None):
+    if len(orden) != 32 or not orden.isalnum():
+        raise HTTPException(404, "Cobro no encontrado.")
+    return ordenes.verificar(orden, user, mostrar_qr, recuperar=id_point)
 
 
 @router.post("/api/ventas")
@@ -458,6 +467,13 @@ def crear_venta(
     user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_ventas"))],
 ) -> dict[str, Any]:
     """Valida el carrito y el pago; guarda venta y pago en una sola transacción."""
+    return _procesar_venta(request, user)
+
+
+def _procesar_venta(request, user, *, cotizar=False):
+    if request.intento_caja and request.intento_point and request.intento_caja != request.intento_point:
+        raise HTTPException(422, "Los identificadores del intento no coinciden.")
+    intento = request.intento_caja or request.intento_point
     if not request.detalle:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Agrega productos a la venta."
@@ -470,6 +486,23 @@ def crear_venta(
             detail=f"Método de pago no válido: {request.metodo_pago!r}.",
         )
 
+    efectivo = request.efectivo_mixto
+    credito = metodo == "CREDITO"
+    if credito and (not request.id_cliente or request.total_esperado is None or cotizar or efectivo
+                    or request.pago_recibido is not None or request.pago_verificado or request.referencia_pago):
+        raise HTTPException(422, "El fiado requiere un cliente con crédito y el total completo sin pago inicial.")
+    if efectivo and (
+        metodo == "EFECTIVO" or not request.efectivo_separado or request.pago_recibido is not None
+    ):
+        raise HTTPException(422, "Cuenta y separa el efectivo exacto antes de cobrar el resto.")
+    if cotizar and (metodo == "EFECTIVO" or request.total_esperado is None):
+        raise HTTPException(422, "Se requiere el importe de un cobro electrónico.")
+    if not cotizar and metodo in ("TARJETA", "TRANSFERENCIA") and (
+        not request.pago_verificado
+        or request.total_esperado is None
+        or not request.referencia_pago.strip()
+    ):
+        raise HTTPException(422, "Verifica el importe recibido e ingresa el folio del cobro.")
     pago_ingresado: Decimal | None = None
     if request.pago_recibido is not None:
         pago_ingresado = _decimal_finito(request.pago_recibido, "El pago recibido")
@@ -485,6 +518,13 @@ def crear_venta(
 
     rol = str(user.get("rol") or "").strip().upper()
     puede_editar_precio = rol in PRECIO_LIBRE
+    if request.puntos and not puede_editar_precio:
+        raise HTTPException(403, "Solo el dueño o un supervisor puede canjear puntos.")
+    if request.puntos and (metodo != "EFECTIVO" or not request.id_cliente or request.total_esperado is None):
+        raise HTTPException(422, "Para canjear puntos selecciona al cliente y el pago en efectivo.")
+    supervisor = None
+    if request.autorizacion and not puede_editar_precio:
+        supervisor = autorizar(request.autorizacion, user["id_empleado"])
 
     # Agrupa por producto: stock y promoción se evalúan sobre el total, no por partida.
     agrupado: dict[int, dict[str, Any]] = {}
@@ -513,6 +553,8 @@ def crear_venta(
         with db.sql_cursor(commit=True) as cur:
             total = Decimal(0)
             detalle_sql: list[dict[str, Any]] = []
+            turnos.turno_venta(cur, user["id_empleado"])
+            carritos.comprobar_intento(cur, intento)
 
             for id_producto in sorted(agrupado):
                 datos = agrupado[id_producto]
@@ -521,10 +563,8 @@ def crear_venta(
                 )
                 precio_catalogo_ui = _catalogo_ui(precio_catalogo_db, unidad_medida)
                 precio_ui = datos["precio_ui"]
-                if (
-                    abs(precio_ui - precio_catalogo_ui) > Decimal("0.000001")
-                    and not puede_editar_precio
-                ):
+                modificado = precio_ui != precio_catalogo_ui
+                if modificado and not puede_editar_precio and (not supervisor or precio_ui > precio_catalogo_ui):
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail=(
@@ -534,11 +574,12 @@ def crear_venta(
                     )
 
                 cantidad = int(datos["cantidad"])
+                stock_db = lotes.disponible(cur, id_producto, stock_db)
                 if cantidad > stock_db:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=(
-                            f"Cantidad insuficiente en inventario para el producto {id_producto}. "
+                            f"Cantidad disponible insuficiente para el producto {id_producto}. Revisa los lotes y cobros pendientes. "
                             f"Stock: {stock_db}, intentas vender: {cantidad}"
                         ),
                     )
@@ -551,13 +592,30 @@ def crear_venta(
                         "id_producto": id_producto,
                         "cantidad": cantidad,
                         "precio": float(_precio_db(precio_ui, unidad_medida)),
+                        **({"unidad_medida": unidad_medida} if cotizar else {}),
                         "id_promocion": promo.get("id_promocion") if promo else None,
                         "descuento_aplicado": float(descuento),
+                        **({"autorizacion": {
+                            "empleado": supervisor or user["id_empleado"],
+                            "catalogo": str(precio_catalogo_ui), "aplicado": str(precio_ui),
+                            "motivo": request.autorizacion.motivo if supervisor else "Precio directo del responsable",
+                        }} if modificado else {}),
                     }
                 )
 
             total = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             es_efectivo = metodo == "EFECTIVO"
+            if request.puntos:
+                if request.puntos >= total * 100:
+                    raise HTTPException(422, "El canje debe ser menor que el total.")
+                fidelidad.aplicar(detalle_sql, request.puntos)
+                total -= Decimal(request.puntos)/100
+            if request.total_esperado is not None and request.total_esperado != total:
+                raise HTTPException(409, "El total cambió. Revisa los precios y promociones antes de continuar.")
+            if not es_efectivo and total <= 0:
+                raise HTTPException(422, "El importe del cobro debe ser mayor que cero.")
+            if efectivo and efectivo >= total:
+                raise HTTPException(422, "La parte en efectivo debe ser menor que el total de la venta.")
             if es_efectivo and pago_ingresado is not None and pago_ingresado < total:
                 faltan = total - pago_ingresado
                 raise HTTPException(
@@ -610,6 +668,24 @@ def crear_venta(
                     detail="Cliente no encontrado o inactivo.",
                 )
 
+            if credito:
+                limite = cur.execute(
+                    "SELECT l.limite FROM dbo.linea_credito l WITH (UPDLOCK,HOLDLOCK) "
+                    "JOIN dbo.cliente c ON c.id_cliente=l.id_cliente WHERE l.id_cliente=? "
+                    "AND c.nombre NOT IN ('Público general','Publico general')", id_cliente,
+                ).fetchval()
+                saldo = cur.execute(
+                    "SELECT ISNULL(SUM(saldo),0) FROM dbo.v_saldo_cliente WHERE id_cliente=?", id_cliente,
+                ).fetchval()
+                if not limite or saldo + total > limite:
+                    raise HTTPException(409, "El cliente no tiene suficiente crédito autorizado. Revisa Finanzas.")
+            if cotizar:
+                return {"cliente": id_cliente, "metodo": metodo, "total": total - efectivo,
+                        "efectivo_mixto": efectivo, "carrito": request.carrito,
+                        "intento": intento, "cliente_carrito": request.id_cliente,
+                        "detalle": detalle_sql, "version": request.version_cobros}
+
+            carritos.finalizar(cur, user["id_empleado"], request.carrito, "COBRADO")
             id_venta = operaciones.guardar_venta(
                 cur,
                 empleado=user["id_empleado"],
@@ -618,12 +694,16 @@ def crear_venta(
                 detalle=detalle_sql,
                 pago=pago_final,
                 cambio=cambio,
+                efectivo_mixto=efectivo,
             )
+            if not es_efectivo and not credito:
+                cobros.registrar(cur, id_venta, metodo, request.version_cobros, request.referencia_pago)
+            carritos.registrar_intento(cur, user["id_empleado"], intento, request.carrito, venta=id_venta)
             return {
                 "ok": True,
                 "id_venta": id_venta,
                 "total": float(total),
-                "pago_recibido": float(pago_final),
+                "pago_recibido": 0 if credito else float(pago_final),
                 "cambio": float(cambio),
             }
     except HTTPException:
@@ -638,10 +718,11 @@ def ticket_venta(
 ) -> dict[str, str]:
     """Genera el HTML del ticket de una venta con el logo servido por la app."""
     try:
-        html = tickets.build_sale_ticket_html(id_venta, user["nombre"])
+        resumen: list[str] = []
+        html = tickets.build_sale_ticket_html(id_venta, user["nombre"], resumen=resumen)
     except tickets.VentaNoEncontrada as exc:
         raise HTTPException(status_code=404, detail="Venta no encontrada.") from exc
-    return {"html": html}
+    return {"html": html, "resumen": "\n".join(resumen)}
 
 
 @router.post("/api/compras")
@@ -671,7 +752,12 @@ def crear_compra(
 
             total = Decimal(0)
             detalle: list[dict[str, Any]] = []
+            recibidas = {}
             for item in sorted(request.detalle, key=lambda partida: partida.id_producto):
+                if bool(item.lote.strip()) != bool(item.caducidad):
+                    raise HTTPException(422, "Indica el lote y la caducidad juntos o deja ambos en blanco.")
+                if item.caducidad and item.caducidad < fechas.get_cdmx_now_naive().date():
+                    raise HTTPException(422, "No se puede recibir un lote caducado en una compra.")
                 if item.id_producto <= 0:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST, detail="id_producto no válido."
@@ -682,13 +768,28 @@ def crear_compra(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"El costo debe ser mayor a 0 para el producto {item.id_producto}",
                     )
-                _, unidad_medida, _ = _producto_para_operacion(
+                _, unidad_medida, stock = _producto_para_operacion(
                     cur, item.id_producto, status.HTTP_400_BAD_REQUEST
                 )
-                costo_db = _precio_db(costo_ui, unidad_medida)
-                cantidad = int(item.cantidad)
-                total += operaciones.total_linea(cantidad, unidad_medida, costo_ui, Decimal(0))
-                tipo_unidad = str(item.tipo_unidad_compra or "pieza").strip() or "pieza"
+                factor = item.piezas_por_unidad
+                tipo_unidad = item.tipo_unidad_compra
+                if factor != 1:
+                    if formatos.is_granel_unit(unidad_medida) or tipo_unidad not in {
+                        "caja", "paquete", "bulto", "costal", "cartón", "docena",
+                    } or (tipo_unidad == "docena" and factor != 12):
+                        raise HTTPException(422, "Revisa las piezas por unidad. El granel se recibe en gramos.")
+                    tipo_unidad += f" x{factor}"
+                cantidad = item.cantidad * factor
+                recibidas[item.id_producto] = recibidas.get(item.id_producto, 0) + cantidad
+                if stock + recibidas[item.id_producto] > 2147483647:
+                    raise HTTPException(422, "La cantidad supera el límite de existencias.")
+                costo_db = _precio_db(costo_ui / factor, unidad_medida)
+                importe = operaciones.total_linea(item.cantidad, unidad_medida, costo_ui)
+                if costo_db >= 1000000 or importe >= 10000000000 or importe <= 0:
+                    raise HTTPException(422, "El costo o el importe de la partida está fuera de rango.")
+                if operaciones.total_linea(cantidad, "pieza", costo_db) != importe:
+                    raise HTTPException(422, "El redondeo cambia el importe. Divide la compra en partidas más pequeñas.")
+                total += importe
                 detalle.append(
                     {
                         "id_producto": item.id_producto,
@@ -709,6 +810,13 @@ def crear_compra(
             )
             if total_sql != total:
                 raise RuntimeError("El total de la compra no coincide con sus partidas.")
+            cur.execute(
+                "INSERT dbo.condicion_compra(id_compra,a_credito) VALUES (?,?)", id_compra, request.a_credito,
+            )
+            for item in request.detalle:
+                if item.caducidad:
+                    lotes.asignar(cur, item.id_producto, item.lote.strip(), item.caducidad,
+                                  item.cantidad * item.piezas_por_unidad, user["id_empleado"], compra=id_compra)
             return {
                 "ok": True,
                 "id_compra": id_compra,
@@ -723,15 +831,6 @@ def crear_compra(
 # ---------------------------------------------------------------------------
 # Alta rápida desde el escáner de ventas.
 # ---------------------------------------------------------------------------
-CATEGORIA_GENERAL_SQL = """
-    SELECT TOP 1 id_categoria, nombre FROM dbo.categoria
-    WHERE nombre='General' ORDER BY id_categoria;
-"""
-AUTO_CATEGORIA_GENERAL_SQL = (
-    "IF NOT EXISTS (SELECT 1 FROM dbo.categoria WHERE nombre='General') "
-    "INSERT INTO dbo.categoria(nombre) VALUES('General');"
-)
-
 UNIDADES_RAPIDAS = frozenset({"pieza", "granel"})
 
 
@@ -764,8 +863,7 @@ def _categoria_para_producto_rapido(id_categoria: int | None) -> int:
         if fila:
             return formatos.safe_int(fila[0])
     try:
-        db.execute(AUTO_CATEGORIA_GENERAL_SQL)
-        fila = db.fetchone(CATEGORIA_GENERAL_SQL)
+        fila = categoria_general()
     except Exception as exc:
         raise _error_sql(exc, "obtener la categoría General") from exc
     if not fila:
@@ -819,8 +917,7 @@ def crear_producto_rapido(
 
     try:
         existente = db.fetchone(
-            "SELECT TOP 1 nombre FROM dbo.producto "
-            "WHERE codigo_barras=? AND ISNULL(eliminado,0)=0;",
+            sql_comun.NOMBRE_POR_CODIGO,
             (codigo,),
         )
     except Exception as exc:

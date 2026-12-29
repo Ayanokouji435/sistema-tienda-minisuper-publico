@@ -1,3 +1,6 @@
+import { descargarArchivo } from '../api/descargas'
+import { Modal } from '../components/ui/Modal'
+import { fechaDesdeQuery } from '../utils/fechas'
 import {
   useCallback,
   useEffect,
@@ -5,7 +8,6 @@ import {
   useState,
   type ChangeEvent,
   type FormEvent,
-  type ReactNode,
 } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
@@ -17,7 +19,6 @@ import {
   Plus,
   Receipt,
   RefreshCw,
-  X,
 } from 'lucide-react'
 import client, { errorMessage } from '../api/client'
 import { useApi } from '../api/useApi'
@@ -25,10 +26,15 @@ import { useAuth } from '../auth/AuthContext'
 import { tienePermiso } from '../components/layout/AppShell'
 import { imprimirTicket, ReceiptPrint, TicketHistorial } from '../components/ReceiptPrint'
 import { CartPanel } from '../components/ventas/CartPanel'
+import { VistaCliente } from '../components/ventas/VistaCliente'
+import { Devoluciones } from '../components/ventas/Devoluciones'
+import { FacturaVenta } from '../components/ventas/FacturaVenta'
+import { VerificarCobro, type Cobros } from '../components/ventas/Cobros'
+import { CobroAutomatico, nombreProveedor, type Orden } from '../components/ventas/CobroAutomatico'
 import {
   costoInicialCompra,
   formatearCantidad,
-  importeLinea,
+  totalCarrito,
   METODOS_PAGO,
   opcionesDesdeTabla,
   productosDesdeTabla,
@@ -43,65 +49,41 @@ import {
 import { DataTable } from '../components/ui/DataTable'
 import { SearchableSelect, type SearchableOption } from '../components/ui/SearchableSelect'
 import { SectionCard } from '../components/ui/SectionCard'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { TableData } from '../types'
-import { descargarBlob, descargarCsv, dinero } from '../utils/csv'
+import { descargarCsv, dinero } from '../utils/csv'
 
-/** Sólo fechas ISO reales: el backend hace CAST(? AS date) y rechazaría basura. */
-function fechaDesdeQuery(valor: string | null): string {
-  if (!valor || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) return ''
-  const [anio, mes, dia] = valor.split('-').map(Number)
-  const fecha = new Date(Date.UTC(anio, mes - 1, dia))
-  return fecha.getUTCFullYear() === anio &&
-    fecha.getUTCMonth() === mes - 1 &&
-    fecha.getUTCDate() === dia
-    ? valor
-    : ''
+function opcionesSelector(datos: TableData | null): SearchableOption[] {
+  return opcionesDesdeTabla(datos).map(({ id, nombre }) => ({ value: String(id), label: nombre }))
 }
 
-interface ModalProps {
-  titulo: ReactNode
-  onCerrar: () => void
-  children: ReactNode
-  ancho?: string
+interface ResultadoIntento {
+  estado: 'REGISTRADA' | 'PAGADA' | 'PENDIENTE' | 'VENCIDA'
+  orden: string | null
+  suspendida: boolean
+  id_venta: number | null
+  total: number | null
+  cambio: number | null
 }
 
-function Modal({ titulo, onCerrar, children, ancho = 'max-w-3xl' }: ModalProps) {
-  useEffect(() => {
-    const alPresionar = (evento: KeyboardEvent) => {
-      if (evento.key === 'Escape') onCerrar()
-    }
-    window.addEventListener('keydown', alPresionar)
-    return () => window.removeEventListener('keydown', alPresionar)
-  }, [onCerrar])
+interface Suspendida {
+  id: string
+  revision: number
+  fecha: string
+  nombre: string
+  cliente: number | null
+  detalle: { id_producto: number; cantidad: number }[]
+}
 
-  return (
-    <div
-      className="fixed inset-0 z-50 grid place-items-center bg-ink-900/50 p-4"
-      onClick={onCerrar}
-    >
-      <div
-        className={`card flex max-h-[90vh] w-full ${ancho} flex-col overflow-hidden`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={typeof titulo === 'string' ? titulo : 'Detalle'}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <h2 className="flex items-center gap-2 text-sm font-bold text-ink-900">{titulo}</h2>
-          <button
-            type="button"
-            className="rounded-lg p-1.5 hover:bg-slate-100"
-            onClick={onCerrar}
-            aria-label="Cerrar"
-          >
-            <X className="h-5 w-5 text-slate-500" />
-          </button>
-        </header>
-        <div className="scroll-thin min-h-0 overflow-y-auto">{children}</div>
-      </div>
-    </div>
-  )
+function partida(producto: ProductoCarrito, cantidad: number, esVenta: boolean): ItemCarrito {
+  return {
+    idProducto: producto.id, nombre: producto.nombre, unidadMedida: producto.unidadMedida,
+    esGranel: producto.esGranel, marca: producto.marca, cantidad,
+    precio: esVenta ? producto.precioVenta : costoInicialCompra(producto),
+    stock: producto.stock, tipoUnidadCompra: producto.esGranel ? 'kilogramo' : 'pieza', piezasPorUnidad: 1, idPromocion: null,
+    promoNombre: '', promoTipo: null, promoValor: 0, descuentoAplicado: 0,
+  }
 }
 
 function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
@@ -129,14 +111,45 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
 
   const [modalAbierto, setModalAbierto] = useState(false)
   const productos = useApi<TableData>(modalAbierto ? '/api/ventas/productos-para-carrito' : null)
+  const cobros = useApi<Cobros>(modalAbierto && esVenta ? '/api/ventas/cobros' : null)
+  const pendientes = useApi<Orden[]>(esVenta && puedeCrear ? '/api/ventas/cobros/pendientes' : null)
+  const reembolsos = useApi<{ id_venta: number; proveedor: string; efectivo: number; electronico: number }[]>(
+    esVenta && user?.rol === 'DUENO' ? '/api/ventas/reembolsos/pendientes' : null,
+  )
+  const [versionTicket, actualizarTicket] = useState(0)
+  const recientes = useApi<(Orden & { estado: string; id_venta: number | null })[]>(
+    esVenta && puedeCrear ? '/api/ventas/cobros/recientes' : null,
+  )
+  const suspendidas = useApi<Suspendida[]>(esVenta && puedeCrear ? '/api/ventas/suspendidas' : null)
+  const [borrador, setBorrador] = useState(() => ({ id: String(crypto.randomUUID()), revision: 0 }))
+  const [intentoCaja, nuevoIntento] = useState(() => crypto.randomUUID())
+  const [porDescartar, setPorDescartar] = useState<Suspendida | null>(null)
+  const [avisoCarrito, setAvisoCarrito] = useState('')
+  const [orden, setOrden] = useState<Orden | null>(null)
+  const hayPendientes = Boolean(pendientes.data?.length)
+  useEffect(() => {
+    if (!hayPendientes || orden) return
+    const id = window.setInterval(() => {
+      pendientes.reload()
+      suspendidas.reload()
+      recientes.reload()
+      historial.reload()
+    }, 15000)
+    return () => window.clearInterval(id)
+  }, [hayPendientes, orden, pendientes.reload, suspendidas.reload, recientes.reload, historial.reload])
   const clientes = useApi<TableData>(esVenta && puedeCrear ? '/api/clientes/opciones' : null)
   const proveedores = useApi<TableData>(esCompra ? '/api/compras/proveedores-opciones' : null)
 
   const [items, setItems] = useState<ItemCarrito[]>([])
   const [idCliente, setIdCliente] = useState('')
+  const [canje, canjear] = useState('')
+  const monedero = useApi<{ saldo: number; porcentaje: number }>(
+    esVenta && modalAbierto && idCliente ? '/api/ventas/monedero/' + idCliente : null,
+  )
   const [idProveedor, setIdProveedor] = useState('')
   const [metodoPago, setMetodoPago] = useState<string>('EFECTIVO')
   const [pagoRecibido, setPagoRecibido] = useState('')
+  const [parteEfectivo, setParteEfectivo] = useState('')
   const [numeroFactura, setNumeroFactura] = useState('')
   const [nombreArchivoPdf, setNombreArchivoPdf] = useState('')
   const [subiendoPdf, setSubiendoPdf] = useState(false)
@@ -155,23 +168,30 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
 
   const esEfectivo = esVenta && metodoPago === 'EFECTIVO'
   const listaProductos = productosDesdeTabla(productos.data)
+  const requierePin = esVenta && !['DUENO', 'SUPERVISOR'].includes(user?.rol ?? '') &&
+    items.some(i => i.precio !== listaProductos.find(p => p.id === i.idProducto)?.precioVenta)
   // En granel el precio es $/kg y la cantidad son gramos: nunca cantidad*precio.
-  const total = items.reduce(
-    (suma, item) =>
-      suma +
-      importeLinea(
-        item.cantidad,
-        item.unidadMedida,
-        item.precio,
-        item.descuentoAplicado,
-        item.esGranel,
-      ),
-    0,
-  )
-  const cambio = Number(pagoRecibido || 0) - total
+  const permiteCanje = esEfectivo && !!idCliente && ['DUENO','SUPERVISOR'].includes(user?.rol ?? '')
+  const puntos = permiteCanje ? Number(canje) : 0
+  const subtotal = totalCarrito(items)
+  const total = (Math.round(subtotal * 100) - puntos) / 100
+  const credito = esVenta && metodoPago === 'CREDITO'
+  const electronico = esVenta && !esEfectivo && !credito
+  const efectivoMixto = electronico ? Number(parteEfectivo) : 0
+  const importeElectronico = (Math.round(total * 100) - Math.round(efectivoMixto * 100)) / 100
+  const enTerminal = electronico && metodoPago === 'TARJETA' && cobros.data?.tarjeta === 'POINT'
+  const automatico = electronico && (metodoPago === 'TARJETA'
+    ? cobros.data?.tarjeta_automatica : cobros.data?.spei_automatico)
+  const cobroListo = Boolean(cobros.data && importeElectronico > 0 && efectivoMixto >= 0 && items.every(i => i.promoLista) &&
+    (metodoPago === 'TARJETA' ? cobros.data.tarjeta : cobros.data.transferencia))
+  const cambio = (Math.round(Number(pagoRecibido) * 100) - Math.round(total * 100)) / 100
   const pagoInsuficiente = esEfectivo && pagoRecibido.trim() !== '' && cambio < 0
 
-  const actualizarPromocion = useCallback((idProducto: number, promo: PromocionActiva) => {
+  const actualizarPromocion = useCallback((idProducto: number, promo: PromocionActiva | null) => {
+    if (!promo) {
+      setError('No se pudo verificar el precio final. Quita el producto y vuelve a agregarlo antes de cobrar.')
+      return
+    }
     setItems((actuales) =>
       actuales.map((item) =>
         item.idProducto === idProducto
@@ -182,6 +202,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
               promoTipo: promo.tipo,
               promoValor: promo.valor,
               descuentoAplicado: promo.descuento_aplicado,
+              promoLista: true,
             }
           : item,
       ),
@@ -198,6 +219,10 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   }
 
   function limpiarFormulario() {
+    canjear('')
+    nuevoIntento(crypto.randomUUID())
+    setBorrador({ id: crypto.randomUUID(), revision: 0 })
+    setParteEfectivo('')
     setItems([])
     setIdCliente('')
     setIdProveedor('')
@@ -247,21 +272,90 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   }
 
   function abrirModal() {
+    setAvisoCarrito('')
     limpiarFormulario()
     setModalAbierto(true)
+  }
+
+  useEffect(() => {
+    if (!esVenta || !puedeCrear || guardando || orden || porDescartar || detalleId !== null) return
+    const tecla = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
+      if (!modalAbierto && e.key === 'F2') {
+        e.preventDefault()
+        document.getElementById('nueva-venta')?.click()
+      } else if (modalAbierto && document.querySelectorAll('[role="dialog"]').length === 1) {
+        const id = { F3: 'buscar-producto-carrito', F6: 'metodo-pago', F8: 'pago-recibido' }[e.key]
+        if (id && document.getElementById(id)) {
+          e.preventDefault()
+          document.getElementById(id)?.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', tecla)
+    return () => window.removeEventListener('keydown', tecla)
+  }, [esVenta, puedeCrear, guardando, orden, porDescartar, detalleId, modalAbierto])
+
+  async function suspender() {
+    if (guardando || !items.length) return
+    setGuardando(true)
+    try {
+      await client.post('/api/ventas/suspendidas', {
+        ...borrador, cliente: idCliente ? Number(idCliente) : null,
+        detalle: items.map(i => ({ id_producto: i.idProducto, cantidad: i.cantidad })),
+      })
+      setModalAbierto(false)
+      limpiarFormulario()
+      setAvisoCarrito('Venta suspendida. No se cobró ni se descontaron existencias.')
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      suspendidas.reload()
+      setGuardando(false)
+    }
+  }
+
+  async function retomar(fila: Suspendida) {
+    setGuardando(true)
+    try {
+      const { data } = await client.get<TableData>('/api/ventas/productos-para-carrito')
+      const disponibles = productosDesdeTabla(data)
+      const partidas = fila.detalle.map(i => {
+        const producto = disponibles.find(p => p.id === i.id_producto)
+        if (!producto) throw new Error('Un producto está inactivo. Revisa el catálogo antes de retomar.')
+        return partida(producto, i.cantidad, true)
+      })
+      abrirModal()
+      setBorrador({ id: fila.id, revision: fila.revision })
+      setItems(partidas)
+      setIdCliente(fila.cliente ? String(fila.cliente) : '')
+    } catch (e) {
+      setAvisoCarrito(errorMessage(e))
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  async function descartar(fila: Suspendida) {
+    setPorDescartar(null)
+    setGuardando(true)
+    try {
+      await client.post('/api/ventas/suspendidas/descartar', { id: fila.id, revision: fila.revision })
+      setAvisoCarrito('Carrito descartado.')
+    } catch (e) {
+      setAvisoCarrito(errorMessage(e))
+    } finally {
+      suspendidas.reload()
+      setGuardando(false)
+    }
   }
 
   /** Exporta el historial de la operación a Excel. */
   async function exportarExcel() {
     setErrorExportacion('')
     try {
-      const desdeValor = desdeEfectivo
-      const hastaValor = hastaEfectivo
-      const respuesta = await client.get<Blob>(`/api/exportes/${tipo}`, {
-        params: { desde: desdeValor, hasta: hastaValor, formato: 'xlsx' },
-        responseType: 'blob',
-      })
-      descargarBlob(respuesta.data, `${tipo}_${desdeValor}_${hastaValor}.xlsx`)
+      const params = new URLSearchParams({ desde: desdeEfectivo, hasta: hastaEfectivo, formato: 'xlsx' })
+      await descargarArchivo(`/api/exportes/${tipo}?${params}`, `${tipo}_${desdeEfectivo}_${hastaEfectivo}.xlsx`)
     } catch (err: unknown) {
       setErrorExportacion('No se pudo exportar a Excel: ' + errorMessage(err))
     }
@@ -286,10 +380,12 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
     setItems((actuales) => {
       const existente = actuales.find((item) => item.idProducto === producto.id)
       if (existente) {
+        if (esVenta && existente.cantidad >= producto.stock) return actuales
         return actuales.map((item) =>
           item.idProducto === producto.id
             ? {
                 ...item,
+                promoLista: false,
                 cantidad: esVenta
                   ? Math.min(item.cantidad + cantidadInicial, producto.stock)
                   : item.cantidad + cantidadInicial,
@@ -297,27 +393,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
             : item,
         )
       }
-      return [
-        ...actuales,
-        {
-          idProducto: producto.id,
-          nombre: producto.nombre,
-          unidadMedida: producto.unidadMedida,
-          esGranel,
-          marca: producto.marca,
-          cantidad: cantidadInicial,
-          // Compras: costo sugerido del catálogo (precio_compra -> costo_promedio
-          // -> precio_venta). El usuario puede editarlo.
-          precio: esVenta ? producto.precioVenta : costoInicialCompra(producto),
-          stock: producto.stock,
-          tipoUnidadCompra: 'pieza',
-          idPromocion: null,
-          promoNombre: '',
-          promoTipo: null,
-          promoValor: 0,
-          descuentoAplicado: 0,
-        },
-      ]
+      return [...actuales, partida(producto, cantidadInicial, esVenta)]
     })
   }
 
@@ -327,7 +403,8 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         if (item.idProducto !== idProducto) return item
         if (!esVenta) return { ...item, cantidad: Math.max(0, cantidad) }
         const captura = item.esGranel ? Math.round(cantidad) : cantidad
-        return { ...item, cantidad: Math.max(0, Math.min(captura, item.stock)) }
+        const nueva = Math.max(0, Math.min(captura, item.stock))
+        return nueva === item.cantidad ? item : { ...item, cantidad: nueva, promoLista: false }
       }),
     )
   }
@@ -335,15 +412,19 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   function cambiarPrecio(idProducto: number, precio: number) {
     setItems((actuales) =>
       actuales.map((item) =>
-        item.idProducto === idProducto ? { ...item, precio: Math.max(0, precio) } : item,
+        item.idProducto === idProducto && item.precio !== Math.max(0, precio)
+          ? { ...item, precio: Math.max(0, precio), promoLista: false } : item,
       ),
     )
   }
 
-  function cambiarTipoUnidad(idProducto: number, tipo: string) {
+  function cambiarTipoUnidad(idProducto: number, tipo: string, piezasPorUnidad: number) {
     setItems((actuales) =>
       actuales.map((item) =>
-        item.idProducto === idProducto ? { ...item, tipoUnidadCompra: tipo } : item,
+        item.idProducto === idProducto ? {
+          ...item, tipoUnidadCompra: tipo, piezasPorUnidad,
+          precio: item.tipoUnidadCompra === tipo ? item.precio : 0,
+        } : item,
       ),
     )
   }
@@ -353,13 +434,16 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   }
 
   function validar(): string {
+    if (puntos && (!Number.isInteger(puntos) || puntos < 0 || puntos > (monedero.data?.saldo ?? 0) || total <= 0)) {
+      return 'Revisa los puntos disponibles y deja al menos un centavo por pagar.'
+    }
     if (items.length === 0) return 'Agrega al menos un producto al carrito.'
     for (const item of items) {
       if (!Number.isFinite(item.cantidad) || item.cantidad <= 0) {
         return `La cantidad de "${item.nombre}" debe ser mayor a 0.`
       }
-      if (item.esGranel && !Number.isInteger(item.cantidad)) {
-        return `La cantidad de "${item.nombre}" debe capturarse en gramos enteros.`
+      if (!Number.isInteger(item.cantidad) || !Number.isInteger(item.piezasPorUnidad) || item.piezasPorUnidad < 1) {
+        return `Revisa las cantidades enteras de "${item.nombre}".`
       }
       if (!Number.isFinite(item.precio) || item.precio <= 0) {
         return `El ${esVenta ? 'precio' : 'costo'} de "${item.nombre}" debe ser mayor a 0.`
@@ -381,10 +465,88 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         return 'Ingresa el pago recibido.'
       }
       if (pago < total) return `Pago insuficiente: faltan ${dinero(total - pago)}.`
+    } else if (credito && !idCliente) {
+      return 'Selecciona un cliente con crédito autorizado en Finanzas.'
+    } else if (electronico && (efectivoMixto < 0 || importeElectronico <= 0)) {
+      return 'El efectivo debe ser menor que el total. Si cubre toda la venta, elige Efectivo.'
+    } else if (electronico && !cobroListo) {
+      return 'Comprueba el total y los datos del cobro.'
     } else if (esCompra && !idProveedor) {
       return 'Selecciona un proveedor.'
     }
     return ''
+  }
+
+  async function mostrarVenta(id: number, importe: number, cambio?: number) {
+    const texto = cambio === undefined ? '' : ` Cambio: ${dinero(cambio)}.`
+    setMensaje(`Venta #${id} registrada por ${dinero(importe)}.${texto}`)
+    if (puedeVer) {
+      setIdTicket(id)
+      try {
+        await imprimirTicket(id)
+      } catch (err: unknown) {
+        setAvisoImpresion(
+          'La venta se guardó, pero no se pudo imprimir el ticket: ' +
+            `${errorMessage(err)} Usa «Ver e imprimir ticket» para reintentar.`,
+        )
+      }
+    }
+  }
+
+  function dejarPendiente() {
+    setOrden(null)
+    suspendidas.reload()
+    pendientes.reload()
+    recientes.reload()
+    historial.reload()
+  }
+
+  async function pagoAprobado(id: number) {
+    if (!orden) return
+    const importe = orden.total + orden.efectivo_mixto
+    dejarPendiente()
+    abrirModal()
+    setGuardando(true)
+    try {
+      await mostrarVenta(id, importe)
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  async function recuperarIntento(mensajeError: string): Promise<boolean> {
+    // La respuesta pudo perderse después de confirmar la transacción. Solo consultar.
+    const resultado = await client.get<ResultadoIntento | null>('/api/ventas/intentos/' + intentoCaja)
+      .catch(() => null)
+    if (!resultado) {
+      setError(mensajeError + ' No se pudo consultar el resultado. Revisa el historial y los cobros pendientes antes de cobrar de nuevo.')
+      return true
+    }
+    const previo = resultado.data
+    if (!previo) return false
+    dejarPendiente()
+    if (previo.id_venta && previo.total !== null) {
+      limpiarFormulario()
+      productos.refresh()
+      cobros.refresh()
+      await mostrarVenta(previo.id_venta, previo.total, previo.cambio ?? undefined)
+    } else if (previo.estado === 'PENDIENTE') {
+      setModalAbierto(false)
+      limpiarFormulario()
+      setAvisoCarrito('Hay una orden para esta venta. Usa Retomar cobro en la orden ' + previo.orden?.slice(-8) + '.')
+    } else if (previo.estado === 'VENCIDA') {
+      if (previo.suspendida) {
+        setModalAbierto(false)
+        limpiarFormulario()
+        setAvisoCarrito(mensajeError + ' Recupera el carrito en Mis ventas suspendidas.')
+      } else {
+        nuevoIntento(crypto.randomUUID())
+        setError(mensajeError + ' La orden se cerró sin registrar la venta.')
+      }
+    } else {
+      setError('Revisa el estado de la venta antes de volver a cobrar.')
+    }
+    return true
   }
 
   async function enviar(evento: FormEvent<HTMLFormElement>) {
@@ -403,9 +565,26 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
     setGuardando(true)
     try {
       if (esVenta) {
+        const formulario = new FormData(evento.currentTarget)
         const payload: VentaPayload = {
+          puntos,
+          ...(requierePin && { autorizacion: {
+            usuario: String(formulario.get('supervisor') ?? ''),
+            motivo: String(formulario.get('motivo_descuento') ?? ''),
+            pin: String(formulario.get('pin_descuento') ?? ''),
+          } }),
+          carrito: borrador.revision ? borrador : undefined,
+          intento_caja: intentoCaja,
           id_cliente: idCliente ? Number(idCliente) : null,
           metodo_pago: metodoPago,
+          total_esperado: total,
+          ...(electronico && {
+            efectivo_mixto: efectivoMixto,
+            efectivo_separado: formulario.has('efectivo_separado'),
+            version_cobros: cobros.data?.version,
+            referencia_pago: String(formulario.get('referencia_pago') ?? '').trim(),
+            pago_verificado: formulario.has('pago_verificado'),
+          }),
           pago_recibido: esEfectivo ? Number(pagoRecibido) : null,
           detalle: items.map((item) => ({
             id_producto: item.idProducto,
@@ -416,32 +595,35 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
             descuento_aplicado: item.descuentoAplicado,
           })),
         }
-        const respuesta = await client.post<RespuestaVenta>('/api/ventas', payload)
-        // El cambio se informa sólo en efectivo (el backend ya lo guardó en la venta).
-        const cambiosTexto = esEfectivo ? ` Cambio: ${dinero(respuesta.data.cambio)}.` : ''
-        setMensaje(
-          `Venta #${respuesta.data.id_venta} registrada por ${dinero(respuesta.data.total)}.${cambiosTexto}`,
-        )
-        if (puedeVer) {
-          setIdTicket(respuesta.data.id_venta)
-          try {
-            await imprimirTicket(respuesta.data.id_venta)
-          } catch (err: unknown) {
-            setAvisoImpresion(
-              'La venta se guardó, pero no se pudo imprimir el ticket: ' +
-                `${errorMessage(err)} Usa «Ver e imprimir ticket» para reintentar.`,
-            )
-          }
+        const pin = evento.currentTarget.elements.namedItem('pin_descuento') as HTMLInputElement | null
+        if (pin) pin.value = ''
+        if (automatico) {
+          const { data } = await client.post<Orden>('/api/ventas/cobros/automaticos', payload)
+          setOrden(data)
+          suspendidas.reload()
+          setModalAbierto(false)
+          limpiarFormulario()
+          return
         }
+        const { data } = await client.post<RespuestaVenta>('/api/ventas', payload)
+        nuevoIntento(crypto.randomUUID())
+        setBorrador({ id: crypto.randomUUID(), revision: 0 })
+        suspendidas.reload()
+        await mostrarVenta(data.id_venta, data.total, esEfectivo ? data.cambio : undefined)
       } else {
+        const formulario = new FormData(evento.currentTarget)
         const payload: CompraPayload = {
           id_proveedor: Number(idProveedor),
+          a_credito: formulario.has('a_credito'),
           numero_factura: numeroFactura.trim() || null,
           detalle: items.map((item) => ({
             id_producto: item.idProducto,
             cantidad: item.cantidad,
             costo: item.precio,
             tipo_unidad_compra: item.tipoUnidadCompra,
+            piezas_por_unidad: item.piezasPorUnidad,
+            lote: String(formulario.get('lote-' + item.idProducto) || '').trim(),
+            caducidad: String(formulario.get('caducidad-' + item.idProducto) || '') || null,
           })),
         }
         const respuesta = await client.post<RespuestaCompra>('/api/compras', payload)
@@ -450,15 +632,23 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         )
       }
       setItems([])
+      setIdCliente('')
+      canjear('')
+      setParteEfectivo('')
+      setMetodoPago('EFECTIVO')
       setPagoRecibido('')
       limpiarAdjunto()
       // Tras guardar, el proveedor vuelve a la opción vacía y el lector de
       // código de barras recupera el foco.
       if (esCompra) setIdProveedor('')
       setResetClave((clave) => clave + 1)
+      productos.refresh()
+      if (esVenta) cobros.refresh()
       historial.reload()
     } catch (err: unknown) {
-      setError(errorMessage(err))
+      if (esVenta && await recuperarIntento(errorMessage(err))) return
+      if (automatico) pendientes.reload()
+      setError(errorMessage(err) + (enTerminal ? ' Revisa Cobros pendientes y la terminal antes de volver a cobrar.' : ''))
     } finally {
       setGuardando(false)
     }
@@ -472,14 +662,71 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand-100 bg-brand-50/70 px-4 py-3 text-sm text-brand-800">
         <span className="flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
-          {puedeCrear ? (esVenta ? 'Registra una venta.' : 'Registra una compra.') : 'Consulta el historial de ventas.'}
+          {puedeCrear ? (esVenta ? 'F2 · Nueva venta' : 'Registra una compra.') : 'Consulta el historial de ventas.'}
         </span>
         {puedeCrear && (
-          <button type="button" className="btn btn-primary whitespace-nowrap" onClick={abrirModal}>
+          <button type="button" id={esVenta ? 'nueva-venta' : undefined} className="btn btn-primary whitespace-nowrap" disabled={guardando} onClick={abrirModal}>
             <Plus className="h-4 w-4" /> Nueva {esVenta ? 'venta' : 'compra'}
           </button>
         )}
       </div>
+
+      {avisoCarrito && <p className="text-sm" role="status">{avisoCarrito}</p>}
+      {suspendidas.error && <button className="btn btn-ghost" onClick={suspendidas.reload}>Reintentar carga de ventas suspendidas</button>}
+      {!!suspendidas.data?.length && <SectionCard titulo="Mis ventas suspendidas"
+        subtitulo="Al retomar se actualizan existencias, precios y promociones.">
+        {suspendidas.data.map(f => <div key={f.id} className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 py-3 text-sm">
+          <span className="grow">#{f.id.slice(0, 8).toUpperCase()} · {f.nombre} · {new Date(f.fecha).toLocaleString('es-MX')} · {f.detalle.length} productos</span>
+          <button className="btn btn-ghost" disabled={guardando} onClick={() => setPorDescartar(f)}>Descartar</button>
+          <button className="btn btn-primary" disabled={guardando} onClick={() => retomar(f)}>Retomar venta</button>
+        </div>)}
+      </SectionCard>}
+      {porDescartar && <ConfirmDialog abierto titulo="Descartar venta suspendida"
+        mensaje={'Se quitará el carrito de ' + porDescartar.nombre + '. No se modificará el inventario.'}
+        onCancelar={() => setPorDescartar(null)} onConfirmar={() => void descartar(porDescartar)} />}
+      {reembolsos.error && <button className="btn btn-ghost" onClick={reembolsos.reload}>Reintentar consulta de reembolsos</button>}
+      {!!reembolsos.data?.length && <SectionCard titulo="Reembolsos por verificar"
+        subtitulo="Comprueba la solicitud original antes de entregar dinero o repetir la operación.">
+        {reembolsos.data.map(r => <div key={r.id_venta} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
+          <span>Venta #{r.id_venta} · {r.proveedor === 'CLIP' ? 'Clip' : 'Mercado Pago'} · {dinero(r.electronico)}
+            {r.efectivo > 0 && ' + ' + dinero(r.efectivo) + ' en efectivo'}</span>
+          <button className="btn btn-ghost" onClick={() => setDetalleId(r.id_venta)}>Revisar reembolso</button>
+        </div>)}
+      </SectionCard>}
+      {esVenta && puedeCrear && pendientes.error && (
+        <button className="btn btn-ghost" onClick={pendientes.reload}>Reintentar carga de cobros pendientes</button>
+      )}
+      {pendientes.data && pendientes.data.length > 0 && (
+        <SectionCard titulo="Cobros pendientes" subtitulo="Estos cobros apartan mercancía. Retoma la orden para comprobar el pago antes de generar otro cobro.">
+          <div className="max-h-48 divide-y divide-slate-100 overflow-auto">
+            {pendientes.data.map(p => (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm" key={p.orden}>
+                <span>{p.creada && new Date(p.creada).toLocaleString('es-MX')} · {p.orden.slice(-8)} · {nombreProveedor(p)} · {p.metodo === 'TARJETA' ? 'Tarjeta' : 'Transferencia'}</span>
+                <strong>{dinero(p.total)}{p.efectivo_mixto > 0 && ' + ' + dinero(p.efectivo_mixto) + ' en efectivo'}</strong>
+                <button className="btn btn-ghost" onClick={() => setOrden(p)}>Retomar cobro</button>
+              </div>
+            ))}
+          </div>
+        </SectionCard>
+      )}
+      {recientes.error && <button className="btn btn-ghost" onClick={recientes.reload}>Reintentar historial de cobros</button>}
+      {recientes.data && recientes.data.length > 0 && (
+        <details className="rounded-xl border border-slate-200 p-4 text-sm">
+          <summary className="cursor-pointer font-semibold">Últimos cobros automáticos finalizados</summary>
+          <div className="mt-3 max-h-52 divide-y divide-slate-100 overflow-auto">
+            {recientes.data.map(p => <div className="flex flex-wrap justify-between gap-2 py-2" key={p.orden}>
+              <span>{p.creada && new Date(p.creada).toLocaleString('es-MX')} · {p.orden.slice(-8)} · {nombreProveedor(p)} · {p.metodo}</span>
+              <span>{dinero(p.total)}{p.efectivo_mixto > 0 && ' + ' + dinero(p.efectivo_mixto) + ' en efectivo'}</span>
+              <strong>{p.id_venta ? 'Pagada · Venta #' + p.id_venta : p.efectivo_mixto ? 'Vencida · Revisar devolución del efectivo' : 'Vencida'}</strong>
+            </div>)}
+          </div>
+        </details>
+      )}
+      {orden && (
+        <Modal titulo="Cobro automático" onCerrar={dejarPendiente} ancho="max-w-md">
+          <CobroAutomatico orden={orden} alCerrar={dejarPendiente} alPagar={pagoAprobado} />
+        </Modal>
+      )}
 
       {puedeVer && (
         <SectionCard
@@ -558,7 +805,10 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
           ) : detalle.data ? (
             <>
               <DataTable data={detalle.data} pageSize={8} />
-              {esVenta && <TicketHistorial key={detalleId} idVenta={detalleId} />}
+              {esVenta && <TicketHistorial key={detalleId + '-' + versionTicket} idVenta={detalleId} />}
+              {esVenta && user?.rol === 'DUENO' && <FacturaVenta key={'cfdi-' + detalleId + '-' + versionTicket} venta={detalleId} />}
+              {esVenta && user?.rol === 'DUENO' && <Devoluciones key={'devolucion-' + detalleId} venta={detalleId}
+                actualizar={() => { historial.reload(); reembolsos.reload(); actualizarTicket(v => v + 1) }} />}
             </>
           ) : null}
         </Modal>
@@ -567,11 +817,19 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
       {modalAbierto && (
         <Modal
           titulo={`Nueva ${esVenta ? 'venta' : 'compra'}`}
-          onCerrar={() => setModalAbierto(false)}
+          onCerrar={() => { if (!guardando) setModalAbierto(false) }}
           ancho="max-w-5xl"
         >
           <form onSubmit={enviar}>
-            <div className="space-y-4 p-5">
+            <fieldset disabled={guardando} className="min-w-0 space-y-4 p-5">
+              {borrador.revision > 0 && <p className="rounded-xl bg-brand-50 p-3 text-sm">
+                Venta retomada. Revisa cantidades y precios actuales. Pulsa Suspender venta para guardar cambios al salir.
+              </p>}
+              {esVenta && cobros.data?.turno_cerrado && (
+                <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+                  Tu turno está cerrado. Abre uno en Turnos de caja antes de recibir cualquier pago.
+                </p>
+              )}
               <div className="grid gap-4 sm:grid-cols-2">
                 {esVenta ? (
                   <>
@@ -580,15 +838,10 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                       <SearchableSelect
                         id="cliente-venta"
                         value={idCliente}
-                        onChange={setIdCliente}
+                        onChange={valor => { setIdCliente(valor); canjear('') }}
                         options={[
                           { value: '', label: 'Público general' },
-                          ...opcionesDesdeTabla(clientes.data).map(
-                            (cliente): SearchableOption => ({
-                              value: String(cliente.id),
-                              label: cliente.nombre,
-                            }),
-                          ),
+                          ...opcionesSelector(clientes.data),
                         ]}
                         placeholder="Público general"
                         invalid={Boolean(clientes.error)}
@@ -607,14 +860,62 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                         id="metodo-pago"
                         className="input"
                         value={metodoPago}
-                        onChange={(evento) => setMetodoPago(evento.target.value)}
+                        onChange={(evento) => {
+                          setMetodoPago(evento.target.value)
+                          canjear('')
+                          setParteEfectivo('')
+                          setPagoRecibido('')
+                          setError('')
+                        }}
                       >
-                        {METODOS_PAGO.map((metodo) => (
+                        {METODOS_PAGO.filter(({ valor }) => valor === 'EFECTIVO' || valor === 'CREDITO' ||
+                          (valor === 'TARJETA' ? cobros.data?.tarjeta : cobros.data?.transferencia)
+                        ).map((metodo) => (
                           <option key={metodo.valor} value={metodo.valor}>{metodo.etiqueta}</option>
                         ))}
                       </select>
+                      {cobros.error ? (
+                        <button type="button" className="mt-1 text-xs text-rose-700 underline" onClick={cobros.refresh}>
+                          No se pudieron cargar los cobros. Reintentar
+                        </button>
+                      ) : cobros.data && !cobros.data.tarjeta && !cobros.data.transferencia && (
+                        <p className="mt-1 text-xs text-slate-500">El dueño puede activar tarjeta y transferencia en Métodos de pago.</p>
+                      )}
                     </div>
-                    {esEfectivo ? (
+                    {idCliente && !monedero.loading && !monedero.error && monedero.data && (monedero.data.porcentaje > 0 || !!monedero.data.saldo) &&
+                      <div className="flex flex-wrap items-center gap-3 rounded-xl bg-brand-50 p-3 text-sm sm:col-span-2">
+                        <span>Monedero · {monedero.data.saldo} puntos · {dinero(monedero.data.saldo / 100)}
+                          {credito ? ' · El fiado no genera puntos' : ' · Acumula ' + monedero.data.porcentaje + '%'}</span>
+                        {permiteCanje && monedero.data.saldo > 0 && <label>
+                          <span className="label">Puntos a canjear</span>
+                          <input className="input !w-40" type="number" min="0" step="1" placeholder="0"
+                            max={Math.max(0, Math.min(monedero.data.saldo, Math.round(subtotal * 100) - 1))}
+                            value={canje} onChange={e => canjear(e.target.value)} />
+                        </label>}
+                        {puntos > 0 && <strong>Descuento de {dinero(puntos / 100)}</strong>}
+                      </div>}
+                    {monedero.error && <button type="button" className="btn btn-ghost" onClick={monedero.reload}>Reintentar consulta del monedero</button>}
+                    {electronico && !cobros.data?.turno_cerrado && (
+                      <div className="grid items-end gap-3 sm:col-span-2 sm:grid-cols-2">
+                        <label>
+                          <span className="label">Parte en efectivo (opcional)</span>
+                          <input type="number" className="input" min="0" step="0.01" placeholder="0.00"
+                            value={parteEfectivo} onChange={e => setParteEfectivo(e.target.value)} />
+                        </label>
+                        {efectivoMixto > 0 && importeElectronico > 0 ? (
+                          <label className="text-sm font-semibold" key={JSON.stringify([metodoPago, parteEfectivo, total, idCliente])}>
+                            <input type="checkbox" name="efectivo_separado" required className="mr-2" />
+                            Separé {dinero(efectivoMixto)} en efectivo. Faltan {dinero(importeElectronico)}.
+                          </label>
+                        ) : (
+                          <p className="text-sm text-slate-600 dark:text-slate-300">
+                            {efectivoMixto && items.length ? 'El efectivo debe ser menor que el total.' :
+                              'Para combinar dos métodos, cuenta primero el efectivo exacto.'}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {cobros.data?.turno_cerrado ? null : esEfectivo ? (
                       <div>
                         <label className="label" htmlFor="pago-recibido">Pago recibido</label>
                         <input
@@ -638,14 +939,25 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                               : `Total a cobrar: ${dinero(total)}`}
                         </p>
                       </div>
-                    ) : (
-                      <div>
-                        <span className="label">Pago recibido</span>
-                        <p className="flex h-[42px] items-center text-sm text-slate-500">
-                          No requerido ({metodoPago})
-                        </p>
-                        <p className="mt-1 text-xs text-slate-500">Total a cobrar: {dinero(total)}</p>
-                      </div>
+                    ) : credito ? (
+                      <label key={JSON.stringify([idCliente, total])} className="rounded-xl bg-brand-50 p-3 text-sm sm:col-span-2">
+                        <input type="checkbox" required className="mr-2" />
+                        Verifiqué el cliente. Quedarán {dinero(total)} por cobrar. El dueño administra límites y abonos en Finanzas.
+                      </label>
+                    ) : automatico ? (
+                      <p className="rounded-xl bg-brand-50 p-3 text-sm sm:col-span-2">
+                        Confirmación automática con {metodoPago === 'TARJETA' && cobros.data?.tarjeta === 'CLIP' ? 'Clip' : 'Mercado Pago'}.
+                        {' '}{cobroListo && (enTerminal ? 'La terminal ' + cobros.data?.terminal + ' cobrará ' : 'El QR cobrará ') + dinero(importeElectronico) + '. '}La venta se registrará al aprobarse el pago.
+                      </p>
+                    ) : cobros.data && (
+                      <VerificarCobro
+                        key={JSON.stringify([metodoPago, parteEfectivo, idCliente, cobros.data.version, items])}
+                        datos={cobros.data}
+                        transferencia={metodoPago === 'TRANSFERENCIA'}
+                        total={importeElectronico}
+                        vacio={!items.length}
+                        listo={cobroListo}
+                      />
                     )}
                   </>
                 ) : (
@@ -656,12 +968,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                         id="proveedor-compra"
                         value={idProveedor}
                         onChange={setIdProveedor}
-                        options={opcionesDesdeTabla(proveedores.data).map(
-                          (proveedor): SearchableOption => ({
-                            value: String(proveedor.id),
-                            label: proveedor.nombre,
-                          }),
-                        )}
+                        options={opcionesSelector(proveedores.data)}
                         placeholder="Selecciona un proveedor"
                         invalid={Boolean(proveedores.error)}
                         describedBy={proveedores.error ? 'error-proveedores' : undefined}
@@ -674,6 +981,8 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                       )}
                     </div>
                     <div>
+                      <label className="mb-2 block text-sm"><input key={resetClave} type="checkbox" name="a_credito" /> Compra a crédito · pendiente de pago al proveedor</label>
+                      <p className="mb-3 text-xs">Sin marcar se registra como pagada al contado fuera del turno de caja.</p>
                       <label className="label" htmlFor="numero-factura">Número de factura (opcional)</label>
                       <input
                         id="numero-factura"
@@ -735,6 +1044,8 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
               </div>
 
               <CartPanel
+                puntos={puntos}
+                key={resetClave}
                 productos={listaProductos}
                 cargando={productos.loading}
                 error={productos.error}
@@ -750,6 +1061,18 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                 onRecargarProductos={productos.reload}
                 resetKey={resetClave}
               />
+              {esVenta && items.length > 0 && <VistaCliente items={items} total={total} puntos={puntos}
+                borrador={borrador.id} requierePin={requierePin} />}
+              {requierePin && <fieldset className="grid gap-3 rounded-xl bg-amber-50 p-4 text-sm sm:grid-cols-3">
+                <legend className="font-semibold">Descuento con autorización del supervisor</legend>
+                <label><span className="label">Motivo del descuento</span>
+                  <input className="input" required minLength={3} maxLength={160} name="motivo_descuento" /></label>
+                <label><span className="label">Usuario que autoriza</span>
+                  <input className="input" required autoComplete="off" name="supervisor" maxLength={100} /></label>
+                <label><span className="label">PIN de autorización</span>
+                  <input key={JSON.stringify([items, idCliente, metodoPago])} className="input" type="password"
+                    required inputMode="numeric" pattern="[0-9]{6,10}" autoComplete="off" name="pin_descuento" /></label>
+              </fieldset>}
 
               {error && (
                 <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">
@@ -782,16 +1105,20 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
                 <span className="text-sm font-bold text-ink-900">Total: {dinero(total)}</span>
+                {esVenta && <span className="text-xs text-slate-500">F3 Buscar · F6 Método{esEfectivo && ' · F8 Efectivo'}</span>}
                 <div className="flex flex-wrap items-center gap-2">
+                  {esVenta && items.length > 0 && <button type="button" className="btn btn-ghost"
+                    disabled={!!pagoRecibido || !!parteEfectivo || !!puntos || bdConectada === false}
+                    onClick={suspender}>Suspender venta</button>}
                   <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => setModalAbierto(false)}>
                     Cerrar
                   </button>
-                  <button type="submit" className="btn btn-primary whitespace-nowrap" disabled={guardando || items.length === 0 || bdConectada === false}>
-                    {guardando ? 'Guardando…' : `Confirmar ${esVenta ? 'venta' : 'compra'}`}
+                  <button type="submit" className="btn btn-primary whitespace-nowrap" disabled={guardando || items.length === 0 || bdConectada === false || (esVenta && (!cobros.data || cobros.data.turno_cerrado)) || (electronico && !cobroListo)}>
+                    {guardando ? 'Procesando…' : enTerminal ? 'Enviar a terminal Point' : automatico ? 'Generar QR de pago' : `Confirmar ${esVenta ? 'venta' : 'compra'}`}
                   </button>
                 </div>
               </div>
-            </div>
+            </fieldset>
           </form>
         </Modal>
       )}

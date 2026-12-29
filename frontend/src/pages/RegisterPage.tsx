@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useRegistroHabilitado } from '../auth/useRegistroHabilitado'
+import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AlertCircle, ArrowLeft, LoaderCircle, LockKeyhole, ShieldCheck, UserPlus, UserRound } from 'lucide-react'
 import client, { errorMessage } from '../api/client'
@@ -18,17 +19,9 @@ export function RegisterPage() {
   const [confirmar, setConfirmar] = useState('')
   const [error, setError] = useState('')
   const [enviando, setEnviando] = useState(false)
-  const [registroHabilitado, setRegistroHabilitado] = useState<boolean | null>(null)
+  const registroHabilitado = useRegistroHabilitado()
   const hayError = Boolean(error)
   const idError = 'registro-error'
-
-  useEffect(() => {
-    let vigente = true
-    client.get<{ habilitado: boolean }>('/api/auth/register-status')
-      .then(({ data }) => { if (vigente) setRegistroHabilitado(data.habilitado) })
-      .catch(() => { if (vigente) setRegistroHabilitado(false) })
-    return () => { vigente = false }
-  }, [])
 
   const enviar = async (event: FormEvent) => {
     event.preventDefault()

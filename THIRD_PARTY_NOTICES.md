@@ -1,6 +1,6 @@
-# Avisos de software de terceros — Sistema Tienda MiniSuper v1.0.3
+# Avisos de software de terceros — Sistema Tienda MiniSuper v1.0.4
 
-- **Producto:** Sistema Tienda MiniSuper v1.0.3.
+- **Producto:** Sistema Tienda MiniSuper v1.0.4.
 - **Fecha del inventario:** 2026-11-23.
 - **Ámbito:** bundle web (frontend, contenido servido desde `frontend/dist/`) y bundle de escritorio, en lo que respecta a las dependencias declaradas en el bloqueo de dependencias del frontend.
 - **Fuente del inventario:** `frontend/package-lock.json`. Los recuentos, identificadores SPDX y paquetes citados se obtuvieron de dicho archivo, que no ha sido regenerado ni modificado para elaborar este documento.
@@ -116,6 +116,61 @@ PyQt5 no figura en `frontend/package-lock.json` (pertenece al entorno Python del
 - **Estado:** decisión pendiente del titular del negocio **Mini Super Doña Delfi y Don Martín**. Hasta que se resuelva, no se otorga ninguna representación en sentido contrario.
 - **URL oficial:** <https://www.riverbankcomputing.com/software/pyqt/license>
 
+### Lectura de comprobantes XML
+
+El servidor incorpora [defusedxml](https://github.com/tiran/defusedxml), de Christian Heimes, bajo la licencia PSF 2.
+
+```text
+PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+--------------------------------------------
+
+1. This LICENSE AGREEMENT is between the Python Software Foundation
+("PSF"), and the Individual or Organization ("Licensee") accessing and
+otherwise using this software ("Python") in source or binary form and
+its associated documentation.
+
+2. Subject to the terms and conditions of this License Agreement, PSF
+hereby grants Licensee a nonexclusive, royalty-free, world-wide
+license to reproduce, analyze, test, perform and/or display publicly,
+prepare derivative works, distribute, and otherwise use Python
+alone or in any derivative version, provided, however, that PSF's
+License Agreement and PSF's notice of copyright, i.e., "Copyright (c)
+2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008 Python Software Foundation;
+All Rights Reserved" are retained in Python alone or in any derivative
+version prepared by Licensee.
+
+3. In the event Licensee prepares a derivative work that is based on
+or incorporates Python or any part thereof, and wants to make
+the derivative work available to others as provided herein, then
+Licensee hereby agrees to include in any such work a brief summary of
+the changes made to Python.
+
+4. PSF is making Python available to Licensee on an "AS IS"
+basis.  PSF MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PSF MAKES NO AND
+DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON WILL NOT
+INFRINGE ANY THIRD PARTY RIGHTS.
+
+5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON,
+OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+6. This License Agreement will automatically terminate upon a material
+breach of its terms and conditions.
+
+7. Nothing in this License Agreement shall be deemed to create any
+relationship of agency, partnership, or joint venture between PSF and
+Licensee.  This License Agreement does not grant permission to use PSF
+trademarks or trade name in a trademark sense to endorse or promote
+products or services of Licensee, or any third party.
+
+8. By copying, installing or otherwise using Python, Licensee
+agrees to be bound by the terms and conditions of this License
+Agreement.
+```
+
 ## 5. Deuda documentada
 
 - **Recharts 2.x:** versión *deprecated* (licencia MIT; **no bloquea** la distribución). Migrar a la versión 3 en un *sprint* dedicado, con prueba de **regresión visual** de las gráficas antes de aceptar el cambio.
@@ -125,4 +180,4 @@ PyQt5 no figura en `frontend/package-lock.json` (pertenece al entorno Python del
 
 Este documento debe actualizarse **cada vez que cambie `frontend/package-lock.json`**: revisar el recuento de licencias, incorporar paquetes nuevos y comprobar que las atribuciones y URLs sigan siendo válidas.
 
-Existe una copia idéntica en `frontend/public/THIRD_PARTY_NOTICES.md`. Vite copia el contenido de `frontend/public/` en `frontend/dist/`, por lo que no es necesario modificar `vite.config.ts`. El script `prebuild` de `frontend/package.json` sincroniza automáticamente la copia desde este archivo raíz antes de cada construcción.
+Al ejecutar `npm run build` en `frontend/`, el script `postbuild` copia este archivo a `frontend/dist/THIRD_PARTY_NOTICES.md`. Solo hay que mantener el original en la raíz del repositorio.

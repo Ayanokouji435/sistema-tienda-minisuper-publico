@@ -359,6 +359,17 @@ def advance_to_resultset(cur) -> bool:
     return True
 
 
+def filas_como_dict(columnas, filas) -> list[dict[str, Any]]:
+    return [dict(zip(columnas, fila)) for fila in filas]
+
+
+def registros(cur, sql: str | None = None, *params) -> list[dict[str, Any]]:
+    """Lee en el cursor actual para mantener la transacción y los tipos de SQL Server."""
+    if sql is not None:
+        cur.execute(sql, *params)
+    return filas_como_dict([col[0] for col in cur.description], cur.fetchall())
+
+
 def fetchall(sql: str, params=()) -> tuple[list[str], list[tuple[Any, ...]]]:
     """Ejecuta una consulta y devuelve todas las filas resultantes."""
 

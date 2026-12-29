@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from . import ajustes, config, db, respaldos
+from . import ajustes, config, db, ordenes, respaldos
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,27 @@ async def _tarea_mantenimiento() -> None:
             logger.exception("Fallo el mantenimiento periodico de conexiones SQL")
 
 
+async def _tarea_cobros() -> None:
+    """Retoma pagos guardados tras cerrar el QR o reiniciar el servidor."""
+    while True:
+        try:
+            pendientes = await asyncio.to_thread(ordenes.por_verificar)
+        except Exception:
+            logger.warning("No se pudo leer la cola de cobros. Se reintentará en la siguiente ronda.")
+            pendientes = []
+        for orden, empleado in pendientes:
+            try:
+                await asyncio.to_thread(
+                    ordenes.verificar, orden, {"id_empleado": empleado, "rol": "CAJERO"},
+                )
+            except Exception:
+                # Un fallo de red o de inventario conserva el pendiente y no
+                # detiene el resto de la cola. Nunca se reenvía la solicitud de pago.
+                logger.warning("Cobro %s pendiente de revisión. Consulta Ventas.", orden[-8:])
+            await asyncio.sleep(1)
+        await asyncio.sleep(30)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Espera hasta 40 intentos al arrancar SQL Server en Docker."""
@@ -156,14 +177,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # 5) Mantenimiento periodico, equivalente a install_runtime_health_checks.
     tarea = asyncio.create_task(_tarea_mantenimiento(), name="mantenimiento-sql")
+    cobros = asyncio.create_task(_tarea_cobros(), name="cobros") if _estado["esquema_listo"] else None
 
     try:
         yield
     finally:
-        if tarea is not None:
-            tarea.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await tarea
+        for proceso in (cobros, tarea):
+            if proceso is not None:
+                proceso.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await proceso
         try:
             await asyncio.to_thread(db.close_all_pool_connections)
         except Exception:

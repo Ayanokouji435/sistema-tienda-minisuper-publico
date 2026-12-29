@@ -2,7 +2,9 @@
 
 import io
 import os
+import socket
 import unittest
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -11,7 +13,123 @@ from PIL import Image
 
 from backend import branding
 from backend.routers import exportes_router as exportes
-from desktop import asistente
+from desktop import asistente, main, setup_runtime
+
+
+class ComprobacionEscritorioTest(unittest.TestCase):
+    def probar(self, **cambios):
+        recursos = {
+            "/api/salud": b'{"inicializado":true,"db_lista":true,"esquema_listo":true}',
+            "/api/salud/db": b'{"status":"ok"}',
+            "/": b'<script src="/assets/main-a.js"></script><link href="/assets/main-b.css">',
+            "/assets/main-a.js": b"const estado = 1",
+            "/assets/main-b.css": b"body{margin:0}",
+            **cambios,
+        }
+        with patch("http.client.HTTPConnection") as conexion, patch.object(main, "log") as log:
+            cliente = conexion.return_value
+            respuesta = cliente.getresponse.return_value
+            respuesta.status = 200
+            respuesta.read.side_effect = lambda: recursos[cliente.request.call_args.args[1]]
+            main.comprobar_servicio(16382)
+            log.assert_called_once()
+            self.assertEqual(cliente.close.call_count, 5)
+            conexion.assert_called_with("127.0.0.1", 16382, timeout=15)
+
+    def test_servicio_y_recursos_disponibles(self):
+        self.probar()
+
+    def test_falla_con_sql_desconectado_o_recursos_ausentes(self):
+        for ruta, contenido in [
+            ("/api/salud/db", b'{"status":"error"}'),
+            ("/api/salud", b'{"esquema_listo":false}'),
+            ("/", b'<div id="root"></div>'),
+            ("/assets/main-a.js", b"<!doctype html>"),
+            ("/assets/main-b.css", b""),
+        ]:
+            with self.subTest(ruta=ruta), self.assertRaises(RuntimeError):
+                self.probar(**{ruta: contenido})
+
+
+class PreparacionAutomaticaTest(unittest.TestCase):
+    def setUp(self):
+        datos = Path(self.enterContext(TemporaryDirectory()))
+        self.config = datos / ".env"
+        self.listo = datos / "configurado-0005"
+        self.enterContext(patch.multiple(setup_runtime, DATA=datos, CONFIG=self.config, READY=self.listo))
+        self.enterContext(patch.dict(os.environ))
+        self.enterContext(patch.object(main, "INSTALADO", True))
+        self.enterContext(patch.object(main, "configurar_logging"))
+        self.enterContext(patch("ctypes.windll", create=True))
+        self.enterContext(patch.object(setup_runtime, "instancia_unica", return_value=True))
+        self.enterContext(patch("sys.argv", ["MiniSuper.exe", "--configurar"]))
+
+    def test_puerto_ocupado_se_resuelve_solo_y_se_conserva_la_configuracion(self):
+        with socket.socket() as ocupado:
+            ocupado.bind(("127.0.0.1", 0))
+            ocupado.listen()
+            puerto = str(ocupado.getsockname()[1])
+            with patch.object(setup_runtime, "PORT", puerto):
+                setup_runtime.crear_configuracion()
+                alternativo = os.environ["DB_DOCKER_PORT"]
+                self.assertNotEqual(alternativo, puerto)
+                self.assertEqual(os.environ["DB_SERVER"], "127.0.0.1," + alternativo)
+        original = self.config.read_bytes()
+        with patch.object(setup_runtime, "_puerto_nuevo") as elegir:
+            setup_runtime.crear_configuracion()
+            elegir.assert_not_called()
+        self.assertEqual(self.config.read_bytes(), original)
+
+    def test_no_sustituye_una_configuracion_perdida_o_incompleta(self):
+        self.listo.touch()
+        with self.assertRaisesRegex(RuntimeError, "recuperar"):
+            setup_runtime.crear_configuracion()
+        self.assertFalse(self.config.exists())
+        self.config.write_text("DB_NAME=otra", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "incompleta"):
+            setup_runtime.crear_configuracion()
+        self.assertEqual(self.config.read_text(), "DB_NAME=otra")
+
+    def test_respaldo_instalado_no_inicia_otra_base_si_falta_terminar_el_alta(self):
+        for argumento in ("--backup-auto", "--respaldo-automatico"):
+            with (
+                self.subTest(argumento=argumento),
+                patch("sys.argv", ["MiniSuper.exe", argumento]),
+                patch.object(main, "asegurar_base_de_datos") as iniciar,
+                patch.object(main, "ejecutar_backup_auto", return_value=0) as guardar,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "configura"):
+                    main.main()
+                iniciar.assert_not_called()
+                guardar.assert_not_called()
+
+    def test_cierre_del_asistente_sin_guardar_deja_instalacion_pendiente(self):
+        with (
+            patch.object(setup_runtime, "configurar_con_ventana", return_value=False),
+            patch.object(main, "asegurar_base_de_datos") as iniciar,
+            self.assertRaises(SystemExit) as salida,
+        ):
+            main.main()
+        self.assertEqual(salida.exception.code, 2)
+        iniciar.assert_not_called()
+
+    def test_actualizacion_comprueba_api_y_conserva_el_dueno(self):
+        setup_runtime.crear_configuracion()
+        self.listo.touch()
+        with (
+            patch.object(setup_runtime, "configurar_con_ventana") as alta,
+            patch.object(main, "asegurar_base_de_datos"),
+            patch("scripts.migrar.aplicar", return_value=0) as migrar,
+            patch.object(main, "servidor_local"),
+            patch.object(main, "comprobar_servicio", side_effect=RuntimeError("Sin API")) as comprobar,
+            patch.object(main, "ejecutar_interfaz") as abrir,
+            self.assertRaisesRegex(RuntimeError, "Sin API"),
+        ):
+            main.main()
+        alta.assert_not_called()
+        migrar.assert_called_once_with(setup_runtime.DATABASE)
+        comprobar.assert_called_once()
+        abrir.assert_not_called()
 
 
 class InstalacionTest(unittest.TestCase):
@@ -74,7 +192,7 @@ class InstalacionTest(unittest.TestCase):
         self.assertEqual(len(wb["Resumen"]._images), 1)
         self.assertEqual(wb["Ventas"]["A3"].value, "Totales")
         self.assertIsNone(wb["Ventas"]["B3"].value)
-        self.assertEqual(wb["Ventas"]["C3"].value, "=SUM(C2:C2)")
+        self.assertEqual(wb["Ventas"]["C3"].value, "=SUBTOTAL(109,C2:C2)")
         self.assertEqual(wb["Ventas"]["D2"].value, "EFECTIVO")
         self.assertIn(b"/Subtype /Image", exportes._pdf_bytes(*args))
 

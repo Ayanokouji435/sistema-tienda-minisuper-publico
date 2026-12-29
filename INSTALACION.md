@@ -11,12 +11,12 @@ dueño de la tienda.
 ## Instalar con el asistente de Windows
 
 1. Descarga [MiniSuper-Instalador.exe](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe). Requiere Windows x64, virtualización para WSL 2 e internet para la primera instalación.
-2. Ejecuta el instalador y elige dónde guardar la aplicación. La ruta predeterminada es `%LOCALAPPDATA%\Programs\Sistema Tienda MiniSuper`. El progreso muestra la instalación de componentes y la copia de la aplicación. Si Windows pide reiniciar para configurar WSL 2, vuelve a ejecutar el instalador al regresar.
+2. Abre **MiniSuper-Instalador.exe** y pulsa **Instalar**. El asistente elige la carpeta, descarga los componentes que falten y comprueba las descargas antes de ejecutarlas. Autoriza los cambios que solicite Windows. Si se necesita un reinicio, conserva el archivo en su carpeta y vuelve a iniciar sesión con la misma cuenta. Si el asistente no se reanuda, abre otra vez el archivo. Revisa las condiciones de Docker Desktop si aparecen.
 3. En una tienda nueva, el instalador prepara Docker Desktop y SQL Server Express y abre **Personaliza tu tienda**. Escribe el nombre, añade un subtítulo opcional y si lo deseas, elige un logo PNG o WebP con fondo transparente de hasta 2 MB. Sin logo se muestra el nombre y el subtítulo opcional. El logo principal aparece en el menú y los tickets. Puedes elegir un segundo logo para el acceso, los PDF y el resumen de Excel. Si solo eliges el principal, se usa en ambos lugares.
 4. Pulsa **Continuar** y crea la cuenta del dueño con su nombre, usuario y contraseña de al menos 10 caracteres. Pulsa **Continuar**. En **Usuarios adicionales**, pulsa **Agregar usuario**, escribe sus datos y elige su rol. Puedes agregar varias cuentas o dejar la lista vacía. Pulsa **Guardar y terminar**. Si cierras el asistente antes de terminar o instalas en modo silencioso, podrás completarlo al abrir Sistema Tienda MiniSuper. Las actualizaciones conservan la cuenta y la identidad de la tienda.
-5. Para anclar la aplicación, busca **Sistema Tienda MiniSuper** en Inicio, haz clic derecho y selecciona **Anclar a la barra de tareas**. Puedes abrir con doble clic el acceso del Escritorio y con un clic el icono anclado.
+5. Espera mientras se comprueba la tienda. Cuando esté lista, pulsa **Finalizar** e inicia sesión. Si aparece un error, revisa los avisos de Windows y Docker Desktop y pulsa **Reintentar**. Para volver a entrar, usa el acceso **Sistema Tienda MiniSuper** del Escritorio o de Inicio.
 
-La configuración local, facturas y respaldos se guardan bajo `%LOCALAPPDATA%\MiniSuper\Datos`. SQL Server guarda las tablas en el volumen de Docker `minisuper-instalado_sqlserver_data` y escucha en `127.0.0.1:14339`. En cada apertura se comprueba Docker y se inicia SQL Server si hace falta.
+La configuración local, facturas y respaldos se guardan bajo `%LOCALAPPDATA%\MiniSuper\Datos`. SQL Server guarda las tablas en el volumen de Docker `minisuper-instalado_sqlserver_data` y escucha en `127.0.0.1:14339`. Si el puerto ya está ocupado al crear una tienda, se selecciona otro automáticamente. En cada apertura se comprueba Docker y se inicia SQL Server si hace falta.
 
 ### Generar el instalador desde VS Code
 
@@ -33,7 +33,7 @@ En **Terminal → Ejecutar tarea**, selecciona **Sistema Tienda MiniSuper: Gener
 
 La versión 1.0.3 y las siguientes consultan el canal estable de GitHub al abrir el programa y cada seis horas. El programa comprueba la firma del manifiesto, la versión, el tamaño y el SHA-256 del instalador. Una descarga incompleta o que no supere la verificación se descarta. El dueño decide cuándo pulsar **Instalar actualización**. Al confirmar se cierra la ventana y se abre el instalador de Windows. Guarda tu trabajo y realiza un respaldo antes de hacerlo.
 
-Para publicar una nueva versión del canal oficial, el editor compila el instalador y ejecuta `python scripts/firmar_actualizacion.py` con `pywin32` y `cryptography` en su entorno de publicación. Debe usar la cuenta de Windows que protege la clave privada de ese canal. Al publicar la etiqueta `vX.Y.Z`, adjunta juntos `MiniSuper-Instalador.exe` y `actualizacion.json` desde `dist/instalador/`. El repositorio contiene solo la clave pública en `desktop/editor.pub`. La firma del manifiesto es independiente de la firma de código de Windows.
+Para publicar una nueva versión del canal oficial, el editor compila el instalador y ejecuta `python scripts/firmar_actualizacion.py` con `pywin32` y `cryptography` en su entorno de publicación. Debe usar la cuenta de Windows que protege la clave privada de ese canal. Al publicar la etiqueta `vX.Y.Z`, adjunta juntos `MiniSuper-Instalador.exe` y `actualizacion.json` desde `dist/instalador/`. Adjunta también `manual/Manual_Usuario_MiniSuper.pdf` para que se pueda consultar antes de instalar. El repositorio contiene solo la clave pública en `desktop/editor.pub`. La firma del manifiesto es independiente de la firma de código de Windows.
 
 ## Instalación manual desde el código fuente
 
@@ -155,6 +155,21 @@ UP 0002_ventas_integridad
 UP 0003_seguridad_operativa
 UP 0004_factura_ruta_larga
 UP 0005_operaciones
+UP 0006_cobros
+UP 0007_ordenes_cobro
+UP 0008_pagos_mixtos
+UP 0009_turnos
+UP 0010_carritos
+UP 0011_devoluciones
+UP 0012_lotes
+UP 0013_finanzas
+UP 0014_autorizaciones
+UP 0015_fidelidad
+UP 0016_sucursales
+UP 0017_reembolsos
+UP 0018_point
+UP 0019_cfdi
+UP 0020_intentos_caja
 ```
 
 `--allow-prod` y `--confirmar` son obligatorios porque el nombre no termina en
@@ -254,7 +269,7 @@ Los permisos se pueden ajustar por empleado desde **Catálogos → Empleados**.
 - **Inventario**: existencias, movimientos (kardex), ajustes y consulta.
 - **Corte de caja**: efectivo/tarjeta/transferencia y diferencia contra el sistema.
 - **Reportes**: ventas vs compras, utilidad estimada, productos más vendidos.
-- **Respaldos BD**: copia `.bak`, restauración y tarea automática semanal.
+- **Respaldos BD** permite guardar una copia `.bak`, restaurar y programar copias diarias o semanales. La segunda carpeta es opcional. Si falta la unidad externa, la copia local se conserva y el error queda en el historial.
 
 ## 11. Respaldos y restauración
 
@@ -332,7 +347,7 @@ Abre **Terminal → Run Task** y elige una tarea:
 | `01 Levantar SQL Server` | `docker compose up -d --wait sqlserver` |
 | `02 Crear esquema` | Crea la base y tablas (solo esquema) |
 | `03 Instalar dependencias Python` | Crea `.venv` e instala requisitos |
-| `04 Aplicar migraciones` | Aplica `0001`–`0005` |
+| `04 Aplicar migraciones` | Aplica `0001`–`0020` |
 | `05 Instalar dependencias Frontend` | `npm install` |
 | `06 Crear primer DUENO` | Pide usuario y contraseña |
 | `07 Compilar interfaz` | `npm run build` |
@@ -346,7 +361,8 @@ Abre **Terminal → Run Task** y elige una tarea:
 - [ ] `.env` creado, con `DB_PASS` y `JWT_SECRET` propios.
 - [ ] `docker compose up -d --wait sqlserver` termina sin error.
 - [ ] `docker compose run --rm sql-init` crea el esquema.
-- [ ] `scripts\migrar.py` muestra las cinco migraciones en una instalación nueva.
+- [ ] `scripts\migrar.py` muestra las veinte migraciones en una instalación nueva.
+- [ ] Con la tienda ya configurada y la caja cerrada, ejecuta `MiniSuper.exe --comprobar`. El proceso aplica las migraciones pendientes, inicia el servicio local y comprueba SQL Server, el esquema, la API y los recursos de la interfaz. Sale con código 0 si las comprobaciones pasan. No genera cobros de prueba.
 - [ ] Dependencias de Python y Node instaladas.
 - [ ] `frontend/dist` existe.
 - [ ] Se creó el dueño con el asistente o con `scripts\crear_dueno.py`.

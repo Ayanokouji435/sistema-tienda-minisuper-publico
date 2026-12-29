@@ -1,5 +1,8 @@
 /** Tipos y utilidades compartidas por los carritos de ventas y compras. */
 import type { CellValue, TableData } from '../../types'
+import { esGranelUnidad, numeroSeguro } from '../../utils/cantidades'
+
+export { cantidadCarrito as formatearCantidad, esGranelUnidad } from '../../utils/cantidades'
 
 export interface ProductoCarrito {
   id: number
@@ -29,11 +32,13 @@ export interface ItemCarrito {
   precio: number
   stock: number
   tipoUnidadCompra: string
+  piezasPorUnidad: number
   idPromocion: number | null
   promoNombre: string
   promoTipo: string | null
   promoValor: number
   descuentoAplicado: number
+  promoLista?: boolean
 }
 
 /** Respuesta de GET /api/ventas/promociones-activas (null-object cuando no hay). */
@@ -61,21 +66,35 @@ export interface DetalleVenta {
 }
 
 export interface DetalleCompra {
+  lote?: string
+  caducidad?: string | null
   id_producto: number
   cantidad: number
   costo: number
   tipo_unidad_compra: string
+  piezas_por_unidad: number
 }
 
 export interface VentaPayload {
+  intento_caja: string
+  puntos?: number
+  autorizacion?: { usuario: string; pin: string; motivo: string }
+  carrito?: { id: string; revision: number }
+  efectivo_mixto?: number
+  efectivo_separado?: boolean
   id_cliente: number | null
   metodo_pago: string
   pago_recibido: number | null
+  total_esperado: number
+  referencia_pago?: string
+  pago_verificado?: boolean
+  version_cobros?: string
   detalle: DetalleVenta[]
 }
 
 export interface CompraPayload {
   id_proveedor: number
+  a_credito: boolean
   numero_factura: string | null
   detalle: DetalleCompra[]
 }
@@ -98,30 +117,18 @@ export const METODOS_PAGO = [
   { valor: 'EFECTIVO', etiqueta: 'Efectivo' },
   { valor: 'TARJETA', etiqueta: 'Tarjeta' },
   { valor: 'TRANSFERENCIA', etiqueta: 'Transferencia' },
-  { valor: 'OTRO', etiqueta: 'Otro' },
+  { valor: 'CREDITO', etiqueta: 'Fiado · Crédito del cliente' },
 ] as const
+
+export const PRESENTACIONES = ['caja', 'bulto', 'costal', 'paquete', 'docena', 'cartón']
 
 export const TIPOS_UNIDAD_COMPRA = [
   'pieza',
-  'caja',
-  'bulto',
-  'costal',
-  'paquete',
-  'docena',
-  'cartón',
+  ...PRESENTACIONES,
   'kilogramo',
   'litro',
   'otro',
 ] as const
-
-function numeroSeguro(valor: unknown): number {
-  const numero = typeof valor === 'number' ? valor : Number(valor)
-  return Number.isFinite(numero) ? numero : 0
-}
-
-function redondear2(valor: number): number {
-  return Math.round(valor * 100) / 100
-}
 
 /**
  * Costo sugerido: precio_compra -> costo_promedio; si ninguno es > 0, cero.
@@ -138,21 +145,6 @@ export function costoInicialCompra(producto: ProductoCarrito): number {
   return 0
 }
 
-/** Indica si la unidad es granel. */
-export function esGranelUnidad(unidad: string | null | undefined): boolean {
-  return String(unidad ?? '').trim().toLowerCase() === 'granel'
-}
-
-/** La captura en gramos pasa a kg para los cálculos. */
-export function qtyToCalcUnits(
-  cantidad: number,
-  unidad: string,
-  esGranel: boolean = esGranelUnidad(unidad),
-): number {
-  const q = numeroSeguro(cantidad)
-  return esGranel ? q / 1000 : q
-}
-
 /** Importe de la línea menos el descuento: (gramos/1000)*$/kg - descuento. */
 export function importeLinea(
   cantidad: number,
@@ -161,34 +153,17 @@ export function importeLinea(
   descuento: number = 0,
   esGranel: boolean = esGranelUnidad(unidad),
 ): number {
-  const subtotal = qtyToCalcUnits(cantidad, unidad, esGranel) * numeroSeguro(precio)
-  return Math.max(0, redondear2(subtotal - numeroSeguro(descuento)))
+  // Mismo precio por gramo/pieza DECIMAL(12,6) que SQL. Redondear solo
+  // después de multiplicar evita perder el medio centavo de 301 g a $15/kg.
+  const unitario = Math.round(numeroSeguro(precio) * (esGranel ? 1000 : 1_000_000))
+  const neto = unitario * numeroSeguro(cantidad) - Math.round(numeroSeguro(descuento) * 100) * 10000
+  return Math.max(0, Math.round(neto / 10000)) / 100
 }
 
-function compacto(valor: number): string {
-  const redondeado = redondear2(valor)
-  if (Math.abs(redondeado - Math.round(redondeado)) < 1e-9) return String(Math.round(redondeado))
-  return redondeado.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
-}
-
-/** Cantidades en gramos o kg: 250 g, 1 kg, 1.25 kg. */
-export function formatearCantidad(
-  cantidad: number,
-  unidad: string,
-  esGranel: boolean = esGranelUnidad(unidad),
-): string {
-  const q = numeroSeguro(cantidad)
-  if (esGranel) {
-    const gramos = Math.trunc(q)
-    if (gramos >= 1000 && gramos % 1000 === 0) return `${gramos / 1000} kg`
-    if (gramos >= 1000) return `${compacto(gramos / 1000)} kg`
-    return `${gramos} g`
-  }
-  const normal = String(unidad ?? '').trim().toLowerCase()
-  if (['kg', 'kilogramo', 'kilogramos', 'litro', 'litros', 'l'].includes(normal)) {
-    return compacto(q)
-  }
-  return String(Math.trunc(q))
+export function totalCarrito(items: ItemCarrito[]): number {
+  return items.reduce((suma, i) => suma + Math.round(
+    importeLinea(i.cantidad, i.unidadMedida, i.precio, i.descuentoAplicado, i.esGranel) * 100,
+  ), 0) / 100
 }
 
 export function promocionVacia(): PromocionActiva {
@@ -221,10 +196,7 @@ function indiceColumna(columnas: string[], nombre: string): number {
 }
 
 function aNumero(valor: CellValue): number {
-  if (typeof valor === 'number') return Number.isFinite(valor) ? valor : 0
-  const texto = String(valor ?? '').replace(/,/g, '')
-  const numero = Number(texto)
-  return Number.isFinite(numero) ? numero : 0
+  return numeroSeguro(typeof valor === 'number' ? valor : String(valor ?? '').replace(/,/g, ''))
 }
 
 function aTexto(valor: CellValue): string {

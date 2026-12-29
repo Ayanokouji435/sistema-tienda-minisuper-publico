@@ -287,178 +287,13 @@ def _write_report_summary_sheet(ws, data: dict) -> None:
 def export_report_to_excel(
     parent, data: dict, detail_sheets: list[tuple[str, list[str], list[tuple[Any, ...]], bool]]
 ):
-    """Exporta el reporte completo a Excel con una hoja de Resumen estructurada.
-
-    La hoja 'Resumen' se construye desde los diccionarios de datos (sales, purchases,
-    inventory, cash), no desde el texto de pantalla. Las hojas de detalle se delegan
-    a export_tables_to_excel para no duplicar lógica de formato.
-
-    Esta función reemplaza la llamada directa a export_tables_to_excel en ReportsView
-    para evitar que un bloque de texto multilinea se convierta en una sola celda de Excel.
-    """
-    folder = os.path.join(os.path.expanduser("~"), "Documents", "Reportes_Tienda")
-    os.makedirs(folder, exist_ok=True)
-    fecha_hoy = date.today()
-    base_filename = f"reportes_{fecha_hoy.strftime('%d-%m-%Y')}"
-    default_path = os.path.join(folder, f"{base_filename}.xlsx")
-
-    # ── Construir workbook: primero el Resumen, luego las hojas de detalle ──
-    wb = Workbook()
-    ws_resumen = wb.active
-    ws_resumen.title = "Resumen"
-    _write_report_summary_sheet(ws_resumen, data)
-
-    # Hojas de detalle: reutilizamos los estilos de export_tables_to_excel
-    HDR_FONT = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    BODY_FONT = Font(name="Calibri", size=10)
-    TOTAL_FONT = Font(name="Calibri", size=10, bold=True)
-    TOTAL_FILL = PatternFill(fill_type="solid", fgColor="D9E1F2")
-    C_CENTER = Alignment(horizontal="center", vertical="center")
-    C_RIGHT = Alignment(horizontal="right", vertical="center")
-    C_LEFT = Alignment(horizontal="left", vertical="center", indent=1)
-
-    for sheet_idx, (sheet_name, headers, rows, with_totals) in enumerate(detail_sheets):
-        ws = wb.create_sheet(title=sheet_name[:31])
-        headers, rows = _normalize_sheet_rows(headers, rows)
-
-        money_col_idxs: set = set()
-        date_col_idxs: set = set()
-        for c_idx, h in enumerate(headers, start=1):
-            h_l = str(h or "").strip().lower()
-            if h_l in _XL_MONEY_HDRS or any(
-                kw in h_l
-                for kw in (
-                    "total",
-                    "precio",
-                    "costo",
-                    "importe",
-                    "monto",
-                    "pago",
-                    "cambio",
-                    "utilidad",
-                    "descuento",
-                    "valor",
-                )
-            ):
-                money_col_idxs.add(c_idx)
-            if h_l in _XL_DATE_HDRS or h_l.startswith("fecha") or h_l == "dia" or h_l == "día":
-                date_col_idxs.add(c_idx)
-
-        ws.row_dimensions[1].height = 26
-        for c_idx, h in enumerate(headers, start=1):
-            cell = ws.cell(row=1, column=c_idx, value=h)
-            cell.fill = BLUE_FILL
-            cell.font = HDR_FONT
-            cell.alignment = C_CENTER
-
-        numeric_cols: set = set()
-        for r_idx, row in enumerate(rows, start=2):
-            ws.row_dimensions[r_idx].height = 20
-            for c_idx, val in enumerate(row, start=1):
-                cell = ws.cell(row=r_idx, column=c_idx)
-                cell.font = BODY_FONT
-
-                if c_idx in date_col_idxs:
-                    cell.value = format_fecha_mx(val)
-                    cell.alignment = C_CENTER
-                elif c_idx in money_col_idxs:
-                    num_val = None
-                    try:
-                        if val not in ("", None):
-                            num_val = float(str(val).replace(",", "").replace("$", "").strip())
-                    except (ValueError, TypeError):
-                        pass
-                    if num_val is not None:
-                        cell.value = num_val
-                        cell.number_format = '"$"#,##0.00'
-                        cell.alignment = C_RIGHT
-                        numeric_cols.add(c_idx)
-                    else:
-                        cell.value = "" if val is None else str(val)
-                        cell.alignment = C_RIGHT
-                elif isinstance(val, (int, float)):
-                    cell.value = val
-                    cell.number_format = "#,##0.##"
-                    cell.alignment = C_RIGHT
-                    numeric_cols.add(c_idx)
-                else:
-                    cell.value = "" if val is None else str(val)
-                    cell.alignment = C_LEFT
-
-        if with_totals and rows:
-            total_row_idx = len(rows) + 2
-            ws.row_dimensions[total_row_idx].height = 22
-            tc = ws.cell(row=total_row_idx, column=1, value="Totales")
-            tc.font = TOTAL_FONT
-            tc.fill = TOTAL_FILL
-            tc.alignment = C_LEFT
-            for c_idx in numeric_cols:
-                col_letter = get_column_letter(c_idx)
-                c = ws.cell(row=total_row_idx, column=c_idx)
-                c.value = f"=SUM({col_letter}2:{col_letter}{len(rows) + 1})"
-                c.font = TOTAL_FONT
-                c.fill = TOTAL_FILL
-                c.number_format = '"$"#,##0.00' if c_idx in money_col_idxs else "#,##0.##"
-                c.alignment = C_RIGHT
-            for c_idx in range(2, len(headers) + 1):
-                if c_idx not in numeric_cols:
-                    ec = ws.cell(row=total_row_idx, column=c_idx)
-                    if not ec.fill or ec.fill.fill_type in (None, "none"):
-                        ec.fill = TOTAL_FILL
-
-        if rows:
-            last_data_row = len(rows) + 1
-            last_col = len(headers)
-            tbl_ref = f"A1:{get_column_letter(last_col)}{last_data_row}"
-            tbl = Table(displayName=f"TablaReporte{sheet_idx + 1}", ref=tbl_ref)
-            tbl.tableStyleInfo = TableStyleInfo(
-                name="TableStyleMedium9",
-                showFirstColumn=False,
-                showLastColumn=False,
-                showRowStripes=True,
-                showColumnStripes=False,
-            )
-            ws.add_table(tbl)
-
-        ws.freeze_panes = "A2"
-        autosize_ws(ws)
-
-    # ── Guardar con el mismo mecanismo de fallback que export_tables_to_excel ──
-    try:
-        path = default_path
-        wb.save(path)
-    except PermissionError:
-        logger.exception("No se pudo guardar el reporte en: %s", default_path)
-        alt_filename = f"{base_filename}_{datetime.now().strftime('%H%M%S')}.xlsx"
-        alt_path = os.path.join(folder, alt_filename)
-        try:
-            wb.save(alt_path)
-            path = alt_path
-            QMessageBox.warning(
-                parent,
-                "Archivo en uso",
-                "El archivo original estaba abierto o bloqueado. Se guardó una copia con otro nombre.",
-            )
-        except PermissionError:
-            logger.exception("No se pudo guardar con nombre alterno: %s", alt_path)
-            save_path, _ = QFileDialog.getSaveFileName(
-                parent, "Guardar archivo Excel", alt_path, "Archivos Excel (*.xlsx)"
-            )
-            if not save_path:
-                QMessageBox.information(parent, "Exportación cancelada", "No se guardó el archivo.")
-                return None
-            if not save_path.lower().endswith(".xlsx"):
-                save_path += ".xlsx"
-            wb.save(save_path)
-            path = save_path
-
-    QMessageBox.information(parent, "Excel generado", f"Archivo guardado en:\n{path}")
-    ensure_folder_and_open(os.path.dirname(path))
-    return path
+    """Incluye un resumen estructurado antes de las tablas de detalle."""
+    return export_tables_to_excel(parent, "reportes", detail_sheets, resumen=data)
 
 
 def export_tables_to_excel(
-    parent, file_prefix: str, sheets: list[tuple[str, list[str], list[tuple[Any, ...]], bool]]
+    parent, file_prefix: str, sheets: list[tuple[str, list[str], list[tuple[Any, ...]], bool]],
+    *, resumen: dict | None = None,
 ):
     """Exporta una o varias tablas del sistema a un archivo Excel con formato profesional."""
     folder = os.path.join(os.path.expanduser("~"), "Documents", "Reportes_Tienda")
@@ -477,12 +312,13 @@ def export_tables_to_excel(
     C_LEFT = Alignment(horizontal="left", vertical="center", indent=1)
 
     wb = Workbook()
-    first = True
+    if resumen is not None:
+        wb.active.title = "Resumen"
+        _write_report_summary_sheet(wb.active, resumen)
+    prefijo_tabla = "TablaReporte" if resumen is not None else "Tabla"
     for sheet_idx, (sheet_name, headers, rows, with_totals) in enumerate(sheets):
-        ws = wb.active if first else wb.create_sheet()
-        first = False
+        ws = wb.active if resumen is None and sheet_idx == 0 else wb.create_sheet()
         ws.title = sheet_name[:31]
-
         headers, rows = _normalize_sheet_rows(headers, rows)
 
         # Detectar columnas monetarias y de fecha por encabezado
@@ -509,7 +345,7 @@ def export_tables_to_excel(
             if h_l in _XL_DATE_HDRS or h_l.startswith("fecha") or h_l == "dia" or h_l == "día":
                 date_col_idxs.add(c_idx)
 
-        if _apply_summary_layout(
+        if resumen is None and _apply_summary_layout(
             ws, headers, rows, HDR_FONT, BODY_FONT, BLUE_FILL, C_CENTER, C_LEFT
         ):
             continue
@@ -594,7 +430,7 @@ def export_tables_to_excel(
             last_data_row = len(rows) + 1  # encabezado + datos (sin fila total)
             last_col = len(headers)
             tbl_ref = f"A1:{get_column_letter(last_col)}{last_data_row}"
-            tbl = Table(displayName=f"Tabla{sheet_idx + 1}", ref=tbl_ref)
+            tbl = Table(displayName=f"{prefijo_tabla}{sheet_idx + 1}", ref=tbl_ref)
             tbl.tableStyleInfo = TableStyleInfo(
                 name="TableStyleMedium9",
                 showFirstColumn=False,
@@ -640,6 +476,11 @@ def export_tables_to_excel(
     QMessageBox.information(parent, "Excel generado", f"Archivo guardado en:\n{path}")
     ensure_folder_and_open(os.path.dirname(path))
     return path
+
+
+def exportar_tabla(parent, tabla, archivo, titulo, *, totales=False):
+    headers, rows = table_widget_to_rows(tabla)
+    return export_tables_to_excel(parent, archivo, [(titulo, headers, rows, totales)])
 
 
 def table_widget_to_rows(table: QTableWidget) -> tuple[list[str], list[tuple[Any, ...]]]:

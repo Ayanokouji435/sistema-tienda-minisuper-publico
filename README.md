@@ -1,4 +1,4 @@
-# Sistema Tienda MiniSuper 1.0.3
+# Sistema Tienda MiniSuper 1.0.4
 
 Punto de venta para Windows con inventario, compras, caja y reportes. La aplicación abre en pantalla completa y usa SQL Server en Docker.
 
@@ -27,11 +27,11 @@ Las siguientes imágenes muestran una tienda de demostración. Pulsa una captura
 ## Instalar en Windows
 
 1. Descarga [MiniSuper-Instalador.exe](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe) desde GitHub.
-2. Ejecuta el instalador, elige la carpeta y sigue el progreso. Si falta una dependencia, el asistente la instala y te avisa si Windows pide un reinicio.
+2. Abre **MiniSuper-Instalador.exe** y pulsa **Instalar**. Mantén internet conectado y autoriza los cambios que solicite Windows. Si te pide reiniciar, conserva el archivo en su carpeta e inicia sesión con la misma cuenta. El asistente intentará continuar solo. Si no aparece, vuelve a abrir el archivo.
 3. En una instalación nueva, indica el nombre de la tienda y crea la cuenta del dueño. Puedes agregar cajeros, bodegueros, supervisores y promotores, cada uno con su propia contraseña. Puedes retomar el asistente al abrir **Sistema Tienda MiniSuper** desde el Escritorio.
-4. Para anclarlo, busca **Sistema Tienda MiniSuper** en Inicio y elige **Anclar a la barra de tareas**.
+4. Pulsa **Guardar y terminar**. Cuando termine la comprobación, pulsa **Finalizar** para abrir la caja. En una actualización se comprueba la tienda existente sin volver a pedir los datos del dueño.
 
-El programa queda en `<carpeta elegida>\MiniSuper.exe`. Por defecto se instala en
+El instalador conserva la carpeta de una instalación anterior. La ruta inicial es
 `%LOCALAPPDATA%\Programs\Sistema Tienda MiniSuper`. Cada vez que lo abras, arrancará Docker
 Desktop y SQL Server si estaban detenidos. Windows o Docker pueden pedir
 autorización durante el primer uso.
@@ -97,7 +97,136 @@ La guía detallada, con capturas y solución de problemas, está en
 - **Caja**: corte por efectivo, tarjeta y transferencia.
 - **Reportes**: ventas, compras, utilidad y productos más vendidos.
 - **Catálogos**: productos, categorías, promociones, empleados, clientes.
-- **Respaldos**: copia `.bak`, restauración y tarea semanal.
+- **Turnos de caja** permite abrir con fondo, registrar entradas, gastos y retiros y comparar el efectivo al cierre.
+- **Lotes y reposición** reúne las caducidades, mermas, sugerencias, carga de productos por Excel y etiquetas.
+- **Sucursales** permite al dueño repartir mercancía entre sedes y consultar cantidades por lote. La caja y las compras operan en Matriz.
+- **Pedidos** usa el folio de la venta suspendida. Muestra el resumen al cliente y permite retomarlo sin reservar existencias. El dueño puede descargar un catálogo PDF en Lotes y reposición.
+- **Pantalla del cliente** se abre desde **Nueva venta → Pedido y pantalla del cliente**. En Windows puedes mover la ventana a otro monitor. El total se actualiza mientras agregas artículos y la ventana se cierra al terminar la venta.
+- **Tickets** intenta imprimir en la térmica al cobrar. Si no está disponible, se abre la impresión del ticket. Puedes reimprimir desde **Ver e imprimir ticket** sin repetir el cobro.
+- **Monedero** registra puntos por cliente. El dueño y los supervisores pueden canjearlos en efectivo. En promociones se admiten grupos completos de 2x1 y 3x2 por pieza.
+- **Finanzas** muestra la utilidad estimada y el flujo. El dueño gestiona límites, abonos, pagos a proveedores, conciliaciones y PIN de descuento.
+- **Respaldos** permite crear y restaurar archivos `.bak`, programar la tarea diaria o semanal y verificar una segunda copia.
+
+## Factura electrónica de una venta
+
+El dueño abre **Ventas**, elige una venta del historial y despliega **Factura electrónica · CFDI 4.0**. Revisa artículos, descuentos, importe y forma de cobro. Desde ahí puede abrir el [servicio gratuito del SAT](https://wwwmat.sat.gob.mx/aplicacion/75169/servicio-de-facturacion-cfdi-version-4.0-) o emitir la factura con su proveedor habitual. El timbrado se realiza fuera de MiniSuper.
+
+1. Selecciona el XML original de ingreso en MXN de una sola venta cerrada, de hasta 2 MB. Pulsa **Revisar XML**.
+2. Compara el emisor, el receptor, los conceptos y el importe. [Verifica la vigencia en el SAT](https://verificacfdi.facturaelectronica.sat.gob.mx/default.aspx). MiniSuper solo revisa la estructura y la coincidencia del total.
+3. Marca la confirmación y pulsa **Vincular XML**. Puedes descargar el original desde la venta. El archivo se guarda en la base de datos y se incluye en sus respaldos. Protege las copias porque contienen datos fiscales.
+4. Si elegiste una venta equivocada, pulsa **Corregir vínculo** e indica el motivo. El XML queda en el historial. Desvincular, cancelar una venta o devolver artículos en caja no modifica el CFDI en el SAT.
+
+## Recuperar una venta si se corta la conexión
+
+Al confirmar una venta, la caja identifica el intento. Si se pierde la respuesta,
+consulta si la operación quedó registrada. Si aparece el folio, comprueba el total
+y el cambio. Si aparece una orden pendiente, usa **Retomar cobro**. Si tampoco
+puedes consultar el resultado, revisa el historial y las órdenes al recuperar
+la conexión antes de abrir una venta nueva.
+
+Si retomaste una venta suspendida y el cobro electrónico vence o se rechaza
+sin cargo, vuelve a **Mis ventas suspendidas**. El carrito conserva su folio,
+cliente y últimas cantidades. Verifica precios, promociones y existencias antes de cobrar.
+
+## Activar cobros en el escritorio
+
+Entra como dueño en **Catálogos y sistema → Métodos de pago**. El efectivo
+siempre está disponible. Elige la confirmación de tarjeta y de transferencia
+por separado y guarda los cambios. Las cajas los cargan al abrir una venta.
+
+### Confirmación automática
+
+| Método | Proveedor | Credenciales de producción |
+|---|---|---|
+| Tarjeta | [Clip Checkout Redireccionado](https://developer.clip.mx/guides/checkout-redireccionado) | API Key y API Secret |
+| Tarjeta o SPEI | [Mercado Pago Checkout Pro](https://www.mercadopago.com.mx/developers/es/reference/online-payments/checkout-pro-orders/overview) | Access Token |
+| Tarjeta en terminal | [Mercado Pago Point](https://www.mercadopago.com.mx/developers/es/docs/mp-point/payment-processing) | Access Token e ID de terminal en modo PDV |
+
+El proveedor debe habilitar el método en la cuenta del negocio. En **Ventas →
+Nueva venta**, revisa el total y pulsa **Generar QR de pago**. El cliente
+completa el pago en la página del proveedor. Para SPEI debe usar las instrucciones
+de ese cobro. Una transferencia directa a tu CLABE requiere verificación manual.
+
+La caja consulta la orden abierta cada cinco segundos y registra la venta al
+recibir la aprobación por el importe exacto. Al cerrar el QR, el servidor sigue
+consultando las órdenes en segundo plano mientras esté encendido y las recupera
+al reiniciar. Revisa los últimos cobros finalizados y **Ventas → Cobros
+pendientes → Retomar cobro**. No generes otro enlace si el cliente ya pagó.
+Cada cobro automático pendiente aparta las unidades del carrito. La cantidad
+disponible en caja excluye las unidades apartadas y los lotes vencidos. El
+inventario físico se descuenta solo al confirmar la venta. Si la orden vence
+sin pago, las unidades vuelven a estar disponibles. Las ventas suspendidas
+sin cobro no apartan mercancía. Si un lote caduca mientras el cliente paga,
+repón la mercancía y vuelve a consultar la misma orden. Antes de cambiar de
+cuenta del proveedor, termina los cobros pendientes.
+
+Tras guardar los datos, **Comprobar Mercado Pago** consulta los métodos activos.
+**Comprobar Clip** lee las claves locales y, cuando ya existe un QR de Clip,
+consulta la última solicitud. Estos botones no generan cargos. En Mercado Pago
+la caja espera 24 horas antes de cerrar una orden sin intentos o con intentos
+exclusivamente rechazados o cancelados. Si hay un pago en proceso, mantiene la
+verificación. Una respuesta parcial requiere revisión.
+
+### Cobrar en Mercado Pago Point
+
+En **Métodos de pago** elige **Automática → Mercado Pago · Terminal Point**.
+Escribe el identificador completo de producción que muestra Mercado Pago,
+con el formato `MODELO__SERIE`. Guarda el Access Token de la cuenta y pulsa
+**Comprobar Mercado Pago**. La caja comprueba que la terminal figura en la cuenta
+y está en modo PDV. La configuración del dispositivo se hace en
+[Mercado Pago](https://www.mercadopago.com.mx/developers/es/docs/mp-point/configure-terminal).
+
+En **Nueva venta** selecciona **Tarjeta** y pulsa **Enviar a terminal Point**.
+Confirma el importe en el dispositivo y espera el folio de venta. Si se perdió
+la respuesta, retoma el cobro. Cuando falte el ID de la orden, busca en Mercado
+Pago la referencia que indica la caja y usa **Verificar orden de terminal**.
+Si Mercado Pago confirma que nunca creó la orden y que no existe cargo, el
+dueño puede cerrar el intento sin ID con su contraseña y el folio de aclaración
+pasados 30 minutos. No repitas el cobro si el estado sigue en duda.
+
+Si Point informa que ya hay otra orden en espera, resuelve esa operación en
+la terminal antes de continuar. El intento rechazado libera la mercancía.
+
+### Reembolsar una venta
+
+En **Ventas** abre el detalle como dueño y elige **Devolver artículos** o
+**Cancelar venta**. Comprueba las cantidades y qué mercancía puedes reponer.
+Si ya devolviste el dinero por fuera, elige el registro manual e indica el folio.
+Para cobros por QR o Point verificados, puedes elegir **Solicitar desde la caja** si el
+pago es elegible en [Mercado Pago](https://www.mercadopago.com.mx/developers/es/docs/sales-processing/cancellations-and-refunds)
+o [Clip](https://developer.clip.mx/guides/reembolsos). Revisa el importe y confirma
+con la contraseña del dueño. En pagos mixtos se devuelve primero el efectivo.
+
+Si falta la respuesta, abre **Ventas → Reembolsos por verificar**. El botón
+**Verificar reembolso** consulta al proveedor sin enviar otro reembolso.
+Si se perdió el ID, búscalo en la cuenta del proveedor. Mientras la solicitud
+siga pendiente se reserva el efectivo del turno y se bloquean otras devoluciones
+de esa venta. Si el proveedor confirma que la operación no se realizó, recupera
+el efectivo entregado y conserva el folio de aclaración. El dueño puede registrar
+esa aclaración transcurridos 30 minutos. El tiempo por sí solo no anula el intento.
+
+Las credenciales se guardan cifradas en la base. La clave local se guarda en
+el perfil de Windows que ejecuta la API. Si cambias de equipo o perfil,
+vuelve a introducir las credenciales. Déjalas vacías para conservarlas.
+La caja verifica el acceso al generar el cobro. Prueba cada método con tu
+cuenta antes de usarlo con clientes.
+
+### Confirmación manual
+
+- **Tarjeta**. Selecciona una terminal externa e indica su nombre. Si no
+  tienes terminal, selecciona Clip o Mercado Pago y pega el enlace HTTPS
+  reutilizable de monto abierto de tu negocio. Comprueba el QR y el destinatario.
+  El QR abre el enlace del proveedor y el cliente introduce el importe.
+- **Transferencia SPEI**. Elige la modalidad manual y captura banco, titular y CLABE
+  de 18 dígitos. Revisa el destinatario antes de compartirlo.
+
+Guarda los cambios y abre **Ventas → Nueva venta**. Antes de confirmar,
+verifica la aprobación en la terminal o el abono en la cuenta del negocio
+por el importe exacto. Captura el folio de operación o la clave de rastreo.
+El sistema registra el método y la referencia. La confirmación es manual.
+Nunca captures el número de tarjeta, NIP, CVV ni contraseñas.
+Si ya se realizó el pago y ocurre un error, consulta primero el historial
+y al proveedor para evitar cobrar dos veces.
 
 ## Estructura
 
@@ -123,6 +252,14 @@ y compras de ambas interfaces. `historial.py`, `reportes.py`, `tickets.py` y
 Para actualizar desde el código fuente, aplica las migraciones antes de abrir
 la tienda. La versión `0005` incorpora el registro de compras con factura y
 la actualización de totales, existencias y movimientos en el esquema público.
+La `0006` crea el registro de comprobantes electrónicos y la `0007` añade
+las órdenes de pago. Las versiones `0008` a `0018` incorporan los pagos mixtos,
+turnos, ventas suspendidas, devoluciones, lotes, finanzas, autorizaciones,
+monedero, sucursales, solicitudes de reembolso y órdenes Point.
+La versión `0019` añade el archivo local de XML de ventas.
+La versión `0020` relaciona cada intento de caja con su venta u orden electrónica.
+El ejecutable instalado aplica las migraciones pendientes antes de abrir la caja.
+Haz una copia de la base antes de actualizar.
 Si tenías una tarea semanal que apuntaba al archivo anterior, vuelve a crearla
 desde **Respaldos** para que apunte a `desktop/main.py --backup-auto`.
 

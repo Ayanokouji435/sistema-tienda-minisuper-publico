@@ -15,12 +15,13 @@ import pyodbc
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .. import credenciales, db, permisos, telefonos
+from ..catalogos import CATALOGOS
+from .. import credenciales, db, lotes, permisos, telefonos, sql_comun
 from ..auth import UsuarioActual
 from ..errors import es_error_duplicado, mensaje_bd_seguro
 from ..schemas import IdRequest
 from ..seguridad import validar_password_nueva
-from ..utils import json_safe, ocultar_columnas, table_payload
+from ..utils import json_safe, ocultar_columnas, sql_listado, table_payload
 
 logger = logging.getLogger(__name__)
 
@@ -59,204 +60,18 @@ def require_catalogo_escritura(
     return usuario
 
 
-CATALOGOS: dict[str, dict[str, str]] = {
-    # TableView/RecordPickerDialog del legado ocultan las columnas que empiezan
-    # por "_". Se conserva "id" para que el front identifique la fila y se
-    # anade ademas el alias historico "_id_*_real" usado por el legado.
-    "categorias": {
-        "activos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio,
-                   id_categoria AS id, id_categoria AS _id_categoria_real, nombre
-            FROM dbo.categoria
-            WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-            ORDER BY nombre;
-        """,
-        "inactivos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio,
-                   id_categoria AS id, id_categoria AS _id_categoria_real, nombre
-            FROM dbo.categoria
-            WHERE ISNULL(id_estatus,1)=2 OR ISNULL(eliminado,0)=1
-            ORDER BY nombre;
-        """,
-        "reactivar": "UPDATE dbo.categoria SET eliminado=0, id_estatus=1 WHERE id_categoria=?;",
-    },
-    "productos": {
-        # Visibles en el legado: id_producto, nombre, unidad_medida,
-        # codigo_barras, marca, categoria, precio_compra, precio_venta, stock y
-        # activo. El resto viaja oculto para precargar la edicion sin perder
-        # los valores de contenido_neto, costo_promedio, fecha_caducidad, etc.
-        "activos": """
-            SELECT TOP 1000 p.id_producto AS id, p.nombre, p.unidad_medida,
-                   p.codigo_barras, p.marca, c.nombre AS categoria,
-                   p.id_categoria, p.precio_compra, p.precio_venta, p.stock, p.activo,
-                   ISNULL(p.stock_minimo,0) AS stock_minimo, p.stock_maximo,
-                   p.ubicacion, p.contenido_neto, p.costo_promedio,
-                   p.fecha_caducidad, p.id_proveedor_principal
-            FROM dbo.producto p
-            LEFT JOIN dbo.categoria c ON c.id_categoria = p.id_categoria
-            WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
-            ORDER BY p.id_producto;
-        """,
-        "inactivos": """
-            SELECT TOP 1000 p.id_producto AS id, p.nombre, p.unidad_medida,
-                   p.codigo_barras, p.marca, c.nombre AS categoria,
-                   p.id_categoria, p.precio_compra, p.precio_venta, p.stock, p.activo,
-                   ISNULL(p.stock_minimo,0) AS stock_minimo, p.stock_maximo,
-                   p.ubicacion, p.contenido_neto, p.costo_promedio,
-                   p.fecha_caducidad, p.id_proveedor_principal
-            FROM dbo.producto p
-            LEFT JOIN dbo.categoria c ON c.id_categoria = p.id_categoria
-            WHERE ISNULL(p.id_estatus,1)=2 OR ISNULL(p.eliminado,0)=1
-            ORDER BY p.id_producto;
-        """,
-        "reactivar": "UPDATE dbo.producto SET eliminado=0, id_estatus=1, activo=1, actualizado_en=SYSDATETIME() WHERE id_producto=?;",
-    },
-    "clientes": {
-        "activos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY c.nombre) AS folio,
-                   c.id_cliente AS id, c.id_cliente AS _id_cliente_real,
-                   c.nombre, c.telefono, c.creado_en, c.actualizado_en,
-                   e.nombre AS estatus
-            FROM dbo.cliente c
-            LEFT JOIN dbo.estatus e ON e.id_estatus = c.id_estatus
-            WHERE ISNULL(c.id_estatus,1)=1 AND ISNULL(c.eliminado,0)=0
-            ORDER BY c.nombre;
-        """,
-        "inactivos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY c.nombre) AS folio,
-                   c.id_cliente AS id, c.id_cliente AS _id_cliente_real,
-                   c.nombre, c.telefono, c.creado_en, c.actualizado_en,
-                   e.nombre AS estatus
-            FROM dbo.cliente c
-            LEFT JOIN dbo.estatus e ON e.id_estatus = c.id_estatus
-            WHERE ISNULL(c.id_estatus,1)=2 OR ISNULL(c.eliminado,0)=1
-            ORDER BY c.nombre;
-        """,
-        "reactivar": "UPDATE dbo.cliente SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_cliente=?;",
-    },
-    "proveedores": {
-        "activos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY p.nombre) AS folio,
-                   p.id_proveedor AS id, p.id_proveedor AS _id_proveedor_real,
-                   p.nombre, p.telefono, p.creado_en, p.actualizado_en,
-                   e.nombre AS estatus
-            FROM dbo.proveedor p
-            LEFT JOIN dbo.estatus e ON e.id_estatus = p.id_estatus
-            WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
-            ORDER BY p.nombre;
-        """,
-        "inactivos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY p.nombre) AS folio,
-                   p.id_proveedor AS id, p.id_proveedor AS _id_proveedor_real,
-                   p.nombre, p.telefono, p.creado_en, p.actualizado_en,
-                   e.nombre AS estatus
-            FROM dbo.proveedor p
-            LEFT JOIN dbo.estatus e ON e.id_estatus = p.id_estatus
-            WHERE ISNULL(p.id_estatus,1)=2 OR ISNULL(p.eliminado,0)=1
-            ORDER BY p.nombre;
-        """,
-        "reactivar": "UPDATE dbo.proveedor SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_proveedor=?;",
-    },
-    "promociones": {
-        # "Ver Promociones" del legado filtra solo eliminado=0 (no id_estatus),
-        # y "Ver Promociones Desactivadas" incluye ademas activa=0 (9470-9475).
-        # aplica_todos/id_producto/cantidad_min se devuelven ocultos para
-        # precargar el formulario sin ensuciar las columnas visibles.
-        "activos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY p.nombre) AS folio,
-                   p.id_promocion AS id, p.id_promocion AS _id_promocion_real,
-                   p.nombre, p.tipo, p.valor, p.fecha_inicio, p.fecha_fin, p.activa,
-                   p.creado_en, p.actualizado_en,
-                   CASE WHEN COUNT(pd.id_producto) > 1 THEN 1 ELSE 0 END AS aplica_todos,
-                   MIN(pd.id_producto) AS id_producto,
-                   MIN(pd.cantidad_min) AS cantidad_min
-            FROM dbo.promocion p
-            LEFT JOIN dbo.promocion_detalle pd ON pd.id_promocion = p.id_promocion
-            WHERE ISNULL(p.eliminado,0)=0
-            GROUP BY p.id_promocion, p.nombre, p.tipo, p.valor,
-                     p.fecha_inicio, p.fecha_fin, p.activa,
-                     p.creado_en, p.actualizado_en
-            ORDER BY p.nombre;
-        """,
-        "inactivos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY p.nombre) AS folio,
-                   p.id_promocion AS id, p.id_promocion AS _id_promocion_real,
-                   p.nombre, p.tipo, p.valor, p.fecha_inicio, p.fecha_fin, p.activa,
-                   p.creado_en, p.actualizado_en,
-                   CASE WHEN COUNT(pd.id_producto) > 1 THEN 1 ELSE 0 END AS aplica_todos,
-                   MIN(pd.id_producto) AS id_producto,
-                   MIN(pd.cantidad_min) AS cantidad_min
-            FROM dbo.promocion p
-            LEFT JOIN dbo.promocion_detalle pd ON pd.id_promocion = p.id_promocion
-            WHERE ISNULL(p.eliminado,0)=1 OR ISNULL(p.id_estatus,1)=2
-                  OR ISNULL(p.activa,1)=0
-            GROUP BY p.id_promocion, p.nombre, p.tipo, p.valor,
-                     p.fecha_inicio, p.fecha_fin, p.activa,
-                     p.creado_en, p.actualizado_en
-            ORDER BY p.nombre;
-        """,
-        "reactivar": "UPDATE dbo.promocion SET eliminado=0, id_estatus=1, activa=1, actualizado_en=SYSDATETIME() WHERE id_promocion=?;",
-    },
-    "empleados": {
-        # Mismas columnas que "Ver Empleados" (9375-9394): folio, 11 permisos,
-        # creado_en, actualizado_en y estatus; id real oculto con "_".
-        "activos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY emp.nombre) AS folio,
-                   emp.id_empleado AS id, emp.id_empleado AS _id_empleado_real,
-                   emp.nombre, emp.usuario, emp.rol,
-                   ISNULL(emp.puede_ver_productos,0) AS puede_ver_productos,
-                   ISNULL(emp.puede_ver_stock,0) AS puede_ver_stock,
-                   ISNULL(emp.puede_ver_ventas,0) AS puede_ver_ventas,
-                   ISNULL(emp.puede_crear_ventas,0) AS puede_crear_ventas,
-                   ISNULL(emp.puede_crear_compras,0) AS puede_crear_compras,
-                   ISNULL(emp.puede_editar_inventario,0) AS puede_editar_inventario,
-                   ISNULL(emp.puede_gestionar_promociones,0) AS puede_gestionar_promociones,
-                   ISNULL(emp.puede_gestionar_empleados,0) AS puede_gestionar_empleados,
-                   ISNULL(emp.puede_gestionar_categorias,0) AS puede_gestionar_categorias,
-                   ISNULL(emp.puede_ajustar_inventario,0) AS puede_ajustar_inventario,
-                   ISNULL(emp.puede_exportar_reportes,0) AS puede_exportar_reportes,
-                   emp.creado_en, emp.actualizado_en, e.nombre AS estatus
-            FROM dbo.empleado emp
-            LEFT JOIN dbo.estatus e ON e.id_estatus = emp.id_estatus
-            WHERE ISNULL(emp.id_estatus,1)=1 AND ISNULL(emp.eliminado,0)=0
-            ORDER BY emp.nombre;
-        """,
-        "inactivos": """
-            SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY emp.nombre) AS folio,
-                   emp.id_empleado AS id, emp.id_empleado AS _id_empleado_real,
-                   emp.nombre, emp.usuario, emp.rol,
-                   ISNULL(emp.puede_ver_productos,0) AS puede_ver_productos,
-                   ISNULL(emp.puede_ver_stock,0) AS puede_ver_stock,
-                   ISNULL(emp.puede_ver_ventas,0) AS puede_ver_ventas,
-                   ISNULL(emp.puede_crear_ventas,0) AS puede_crear_ventas,
-                   ISNULL(emp.puede_crear_compras,0) AS puede_crear_compras,
-                   ISNULL(emp.puede_editar_inventario,0) AS puede_editar_inventario,
-                   ISNULL(emp.puede_gestionar_promociones,0) AS puede_gestionar_promociones,
-                   ISNULL(emp.puede_gestionar_empleados,0) AS puede_gestionar_empleados,
-                   ISNULL(emp.puede_gestionar_categorias,0) AS puede_gestionar_categorias,
-                   ISNULL(emp.puede_ajustar_inventario,0) AS puede_ajustar_inventario,
-                   ISNULL(emp.puede_exportar_reportes,0) AS puede_exportar_reportes,
-                   emp.creado_en, emp.actualizado_en, e.nombre AS estatus
-            FROM dbo.empleado emp
-            LEFT JOIN dbo.estatus e ON e.id_estatus = emp.id_estatus
-            WHERE ISNULL(emp.id_estatus,1)=2 OR ISNULL(emp.eliminado,0)=1
-            ORDER BY emp.nombre;
-        """,
-        "reactivar": "UPDATE dbo.empleado SET password_actualizada_en=SYSUTCDATETIME(), eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_empleado=?;",
-    },
-}
-
-
 @router.get("/{entidad}")
 def listar(
     entidad: str,
     user: Annotated[dict[str, Any], Depends(require_catalogo)],
     inactivos: bool = False,
+    completo: bool = False,
 ) -> dict[str, Any]:
     config = CATALOGOS.get(entidad)
     if not config:
         raise HTTPException(status_code=404, detail=f"Catalogo desconocido: {entidad}")
-    cols, rows = db.fetchall(config["inactivos" if inactivos else "activos"])
+    sql = config["inactivos" if inactivos else "activos"]
+    cols, rows = db.fetchall(sql_listado(sql, completo))
     tabla = table_payload(cols, rows)
     if entidad == "productos" and not permisos.permitido(user):
         # El costo es informacion financiera: solo el DUENO recibe las columnas.
@@ -300,18 +115,17 @@ class CategoriaPayload(_CatalogoPayload):
     nombre: str | None = Field(default=None, max_length=100)
 
 
-class ClientePayload(_CatalogoPayload):
+class _ContactoPayload(_CatalogoPayload):
+    nombre: str | None = Field(default=None, max_length=150)
+    telefono: str | None = Field(default=None, max_length=20)
+
+
+class ClientePayload(_ContactoPayload):
     """Campos aceptados para alta/edicion de cliente."""
 
-    nombre: str | None = Field(default=None, max_length=150)
-    telefono: str | None = Field(default=None, max_length=20)
 
-
-class ProveedorPayload(_CatalogoPayload):
+class ProveedorPayload(_ContactoPayload):
     """Campos aceptados para alta/edicion de proveedor."""
-
-    nombre: str | None = Field(default=None, max_length=150)
-    telefono: str | None = Field(default=None, max_length=20)
 
 
 class ProductoPayload(_CatalogoPayload):
@@ -500,10 +314,10 @@ UNIDADES_A_GRANEL = frozenset(
 PROMO_DETALLE_CAMPOS: tuple[str, ...] = ("aplica_todos", "id_producto", "cantidad_min")
 
 BAJA_SQL: dict[str, str] = {
-    "categorias": "UPDATE dbo.categoria SET eliminado=1, id_estatus=2 WHERE id_categoria=?;",
-    "productos": "UPDATE dbo.producto SET eliminado=1, id_estatus=2, activo=0, actualizado_en=SYSDATETIME() WHERE id_producto=?;",
-    "clientes": "UPDATE dbo.cliente SET eliminado=1, id_estatus=2, actualizado_en=SYSDATETIME() WHERE id_cliente=?;",
-    "proveedores": "UPDATE dbo.proveedor SET eliminado=1, id_estatus=2, actualizado_en=SYSDATETIME() WHERE id_proveedor=?;",
+    "categorias": sql_comun.ELIMINAR_CATEGORIA,
+    "productos": sql_comun.ELIMINAR_PRODUCTO,
+    "clientes": sql_comun.ELIMINAR_CLIENTE,
+    "proveedores": sql_comun.ELIMINAR_PROVEEDOR,
     "promociones": "UPDATE dbo.promocion SET eliminado=1, id_estatus=2, activa=0, actualizado_en=SYSDATETIME() WHERE id_promocion=?;",
     "empleados": "UPDATE dbo.empleado SET password_actualizada_en=SYSUTCDATETIME(), eliminado=1, id_estatus=2, actualizado_en=SYSDATETIME() WHERE id_empleado=?;",
 }
@@ -697,33 +511,22 @@ def _normalizar(
                     detail=f"El campo '{campo}' no puede quedar vacío.",
                 )
 
-    if entidad == "categorias":
-        if "nombre" in datos:
-            _exigir_unico(entidad, "nombre", datos["nombre"], registro_id)
+    if entidad != "empleados" and "nombre" in datos:
+        _exigir_unico(entidad, "nombre", datos["nombre"], registro_id)
 
-    elif entidad in {"clientes", "proveedores"}:
-        if "nombre" in datos:
-            _exigir_unico(entidad, "nombre", datos["nombre"], registro_id)
+    if entidad in {"clientes", "proveedores"}:
         if "telefono" in datos:
-            tel = datos["telefono"] or ""
-            if not telefonos.telefono_valido(tel):
+            tipo = "cliente" if entidad == "clientes" else "proveedor"
+            try:
+                telefonos.validar_contacto(datos["telefono"] or "", tipo, registro_id)
+            except telefonos.TelefonoDuplicado as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except ValueError as exc:
                 raise HTTPException(
-                    status_code=400,
-                    detail="El teléfono no es válido; debe tener exactamente 10 dígitos.",
-                )
-            exclusion = (
-                {"excluir_cliente": registro_id}
-                if entidad == "clientes"
-                else {"excluir_proveedor": registro_id}
-            )
-            if telefonos.telefono_duplicado_global(tel, **exclusion):
-                raise HTTPException(
-                    status_code=409, detail="El teléfono ya está registrado en el sistema."
-                )
+                    status_code=400, detail="El teléfono no es válido; debe tener exactamente 10 dígitos."
+                ) from exc
 
     elif entidad == "productos":
-        if "nombre" in datos:
-            _exigir_unico(entidad, "nombre", datos["nombre"], registro_id)
         if "codigo_barras" in datos:
             _exigir_unico(entidad, "codigo_barras", datos["codigo_barras"], registro_id)
         if "id_categoria" in datos:
@@ -782,12 +585,12 @@ def _normalizar(
                 )
 
     elif entidad == "promociones":
-        if "nombre" in datos:
-            _exigir_unico(entidad, "nombre", datos["nombre"], registro_id)
-        if "tipo" in datos and datos["tipo"] not in {"PORCENTAJE", "FIJO"}:
+        if "tipo" in datos and datos["tipo"] not in {"PORCENTAJE", "FIJO", "2X1", "3X2"}:
             raise HTTPException(
-                status_code=400, detail="El tipo de promoción debe ser PORCENTAJE o FIJO."
+                status_code=400, detail="Elige porcentaje, monto fijo, 2x1 o 3x2."
             )
+        if datos.get("tipo") in ("2X1", "3X2"):
+            datos["valor"] = 1
         if "valor" in datos and datos["valor"] is not None:
             try:
                 valor_promocion = float(datos["valor"])
@@ -956,12 +759,11 @@ def _detalle_desde_datos(datos: dict[str, Any]) -> dict[str, Any]:
 def _detalle_actual_promocion(cur: Any, id_promocion: int) -> dict[str, Any]:
     """Lee el detalle vigente para no perderlo en ediciones parciales."""
     cuenta = cur.execute(
-        "SELECT COUNT(*) FROM dbo.promocion_detalle WHERE id_promocion=?;",
+        sql_comun.CONTAR_DETALLES_PROMOCION,
         (id_promocion,),
     ).fetchone()
     primera = cur.execute(
-        "SELECT TOP 1 id_producto, cantidad_min FROM dbo.promocion_detalle "
-        "WHERE id_promocion=? ORDER BY id_producto;",
+        sql_comun.PRIMER_DETALLE_PROMOCION,
         (id_promocion,),
     ).fetchone()
     return {
@@ -987,7 +789,7 @@ def _sentencias_detalle_promocion(
     """Borrado + regeneración parametrizada de promocion_detalle (regla del legado)."""
     cantidad_min = int(detalle.get("cantidad_min") or 1)
     sentencias: list[tuple[str, tuple[Any, ...]]] = [
-        ("DELETE FROM dbo.promocion_detalle WHERE id_promocion=?;", (id_promocion,))
+        (sql_comun.BORRAR_DETALLE_PROMOCION, (id_promocion,))
     ]
     if bool(detalle.get("aplica_todos")):
         sentencias.append(
@@ -1083,6 +885,15 @@ def crear_registro(
     return json_safe(respuesta)
 
 
+def _verificar_sin_existencias_externas(cur: Any, producto: int) -> None:
+    lotes.proteger_reserva(cur, producto, 0)
+    # _modificar_registro ya tiene el bloqueo del producto que usan los traspasos.
+    if cur.execute(
+        "SELECT 1 FROM dbo.existencia_sucursal WHERE id_producto=? AND cantidad>0", producto,
+    ).fetchone():
+        raise HTTPException(409, "Devuelve las existencias de otras sucursales a Matriz antes de cambiar la unidad o dar de baja el producto.")
+
+
 @router.patch("/{entidad}/{id}")
 def editar_registro(
     entidad: str,
@@ -1105,6 +916,18 @@ def editar_registro(
                     detail="No hay campos editables en la petición (el nombre no se puede modificar).",
                 )
         datos, avisos = _normalizar(entidad, datos, crear=False, registro_id=id)
+        if entidad == "productos" and ("stock" in datos or "unidad_medida" in datos or not datos.get("activo", True)):
+            actual = cur.execute(
+                "SELECT stock,unidad_medida FROM dbo.producto WITH (UPDLOCK,HOLDLOCK) WHERE id_producto=?", id,
+            ).fetchone()
+            if actual and (not datos.get("activo", True) or datos.get("unidad_medida", actual.unidad_medida) != actual.unidad_medida):
+                _verificar_sin_existencias_externas(cur, id)
+            if actual and (datos.get("stock", actual.stock) != actual.stock or
+                           datos.get("unidad_medida", actual.unidad_medida) != actual.unidad_medida):
+                if cur.execute("SELECT 1 FROM dbo.lote_producto WHERE id_producto=? AND saldo>0", id).fetchone():
+                    raise HTTPException(409, "El producto tiene lotes. Usa Ajuste de inventario para cambiar existencias.")
+                if datos.get("stock", actual.stock) < actual.stock:
+                    lotes.proteger_reserva(cur, id, datos["stock"])
         if entidad == "promociones":
             _editar_promocion(cur, id, datos)
         else:
@@ -1143,9 +966,12 @@ def dar_de_baja(
 ) -> dict[str, Any]:
     """Baja lógica: eliminado=1, id_estatus=2 y activo/activa=0 cuando aplica."""
     _config(entidad)
-    _modificar_registro(
-        entidad, id, lambda cur: cur.execute(BAJA_SQL[entidad], (id,)), usuario=_user
-    )
+    def _baja(cur: Any):
+        if entidad == "productos":
+            _verificar_sin_existencias_externas(cur, id)
+        return cur.execute(BAJA_SQL[entidad], (id,))
+
+    _modificar_registro(entidad, id, _baja, usuario=_user)
     return json_safe(
         {
             "ok": True,

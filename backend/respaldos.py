@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -7,6 +8,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from backend.config import (
     DB_DOCKER_BACKUP_DIR,
@@ -183,7 +185,30 @@ def abrir_carpeta_respaldos_bd() -> str:
     return backup_dir
 
 
-def configuracion_tarea() -> dict[str, str]:
+def _archivo_tarea():
+    return Path(resolver_carpeta_respaldos_bd(crear=False)) / "programacion.json"
+
+
+def _destino_externo(carpeta: str) -> Path:
+    ruta = Path(carpeta)
+    if not ruta.is_absolute() or ruta.drive.startswith("\\") or not ruta.is_dir():
+        raise ValueError("Indica una carpeta existente en una unidad conectada al equipo.")
+    ruta = ruta.resolve(strict=True)
+    if ruta.drive.startswith("\\") or ruta == _archivo_tarea().parent.resolve():
+        raise ValueError("Elige una carpeta externa distinta de la de respaldos locales.")
+    return ruta
+
+
+def configuracion_tarea(frecuencia=None, hora=None, externa="") -> dict[str, str]:
+    configurada = False
+    if frecuencia is None:
+        archivo = _archivo_tarea()
+        if archivo.is_file():
+            previa = json.loads(archivo.read_text(encoding="utf-8"))
+            frecuencia, hora, externa = previa["frecuencia"], previa["hora"], previa["externa"]
+            configurada = True
+        else:
+            frecuencia, hora = "WEEKLY", "00:00"
     comando = f'"{sys.executable}"'
     if not getattr(sys, "frozen", False):
         lanzador = Path(__file__).resolve().parent.parent / "desktop" / "main.py"
@@ -191,18 +216,35 @@ def configuracion_tarea() -> dict[str, str]:
     return {
         "nombre": os.getenv("BACKUP_TASK_NAME", "").strip() or RESPALDOS_BD_TASK_NAME,
         "comando": comando + " --backup-auto",
-        "horario": "Lunes 12:00 a. m.",
-        "frecuencia": "WEEKLY",
+        "horario": ("Cada día " if frecuencia == "DAILY" else "Lunes ") + hora,
+        "frecuencia": frecuencia,
+        "externa": externa,
+        "configurada": "si" if configurada else "no",
         "dia": "MON",
-        "hora": "00:00",
+        "hora": hora,
         "bandera_cli": "--backup-auto",
     }
 
 
-def instalar_tarea_respaldo_automatico() -> dict[str, str]:
+def instalar_tarea_respaldo_automatico(frecuencia="WEEKLY", hora="00:00", externa="") -> dict[str, str]:
     if os.name != "nt":
         raise RuntimeError("La tarea automática solo está disponible en Windows.")
-    tarea = configuracion_tarea()
+    if externa:
+        externa = str(_destino_externo(externa))
+    tarea = configuracion_tarea(frecuencia, hora, externa)
+    archivo = _archivo_tarea()
+    archivo.parent.mkdir(parents=True, exist_ok=True)
+    temporal = archivo.with_suffix("." + uuid4().hex + ".tmp")
+    try:
+        temporal.write_text(json.dumps(dict(frecuencia=frecuencia, hora=hora, externa=externa)), encoding="utf-8")
+        _instalar_en_windows(tarea)
+        temporal.replace(archivo)
+    finally:
+        temporal.unlink(missing_ok=True)
+    return {clave: tarea[clave] for clave in ("nombre", "comando", "horario", "externa")}
+
+
+def _instalar_en_windows(tarea):
     completed = subprocess.run(
         [
             "schtasks",
@@ -213,22 +255,20 @@ def instalar_tarea_respaldo_automatico() -> dict[str, str]:
             tarea["comando"],
             "/SC",
             tarea["frecuencia"],
-            "/D",
-            tarea["dia"],
+            *(["/D", tarea["dia"]] if tarea["frecuencia"] == "WEEKLY" else []),
             "/ST",
             tarea["hora"],
             "/F",
         ],
         capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=45,
         text=True,
         check=False,
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip()
         raise RuntimeError(detail or "Windows no pudo crear la tarea programada.")
-
-    return {clave: tarea[clave] for clave in ("nombre", "comando", "horario")}
-
 
 def asegurar_tabla_historial_respaldos_bd():
     """Crea la tabla de historial de respaldos si no existe y asegura columnas basicas."""
@@ -382,7 +422,7 @@ def _docker_container_available() -> bool:
 def _container_backup_path_for(local_path: str, prefix: str = "backup") -> str:
     filename = _safe_backup_filename_part(os.path.basename(local_path))
     stamp = get_cdmx_now().strftime("%Y%m%d%H%M%S")
-    return f"{DB_DOCKER_BACKUP_DIR.rstrip('/')}/{prefix}_{stamp}_{filename}"
+    return f"{DB_DOCKER_BACKUP_DIR.rstrip('/')}/{prefix}_{stamp}_{uuid4().hex}_{filename}"
 
 
 def _copy_from_container(container_path: str, local_path: str):
@@ -543,8 +583,36 @@ def crear_respaldo_manual_bd(carpeta: str | None = None) -> dict[str, Any]:
 
 
 def crear_respaldo_automatico_bd(carpeta: str | None = None) -> dict[str, Any]:
-    """Crea un respaldo automatico .bak en la carpeta local de respaldos."""
-    return _crear_respaldo_bd(carpeta, "BACKUP_AUTOMATICO")
+    """Conserva el respaldo local incluso si falta el disco de la segunda copia."""
+    resultado = _crear_respaldo_bd(carpeta, "BACKUP_AUTOMATICO")
+    externa = configuracion_tarea()["externa"]
+    if not externa:
+        return resultado
+    try:
+        destino = _destino_externo(externa) / resultado["nombre"]
+        temporal = destino.with_suffix("." + uuid4().hex + ".tmp")
+        origen = Path(resultado["ruta"])
+        try:
+            with origen.open("rb") as entrada, temporal.open("xb") as salida:
+                while bloque := entrada.read(1024 * 1024):
+                    salida.write(bloque)
+            with origen.open("rb") as entrada, temporal.open("rb") as copia:
+                while bloque := entrada.read(1024 * 1024):
+                    if copia.read(len(bloque)) != bloque:
+                        raise OSError("La verificación de la copia externa falló.")
+                if copia.read(1):
+                    raise OSError("La copia externa tiene un tamaño distinto.")
+            if destino.exists():
+                raise FileExistsError("Ya existe un respaldo con el mismo nombre en el destino.")
+            temporal.rename(destino)
+        finally:
+            temporal.unlink(missing_ok=True)
+    except (OSError, ValueError) as exc:
+        mensaje = "Respaldo local creado. No se pudo verificar la copia externa."
+        _registrar_historial_respaldo_bd_seguro("COPIA_EXTERNA", externa, "ERROR", mensaje, None)
+        raise RuntimeError(mensaje) from exc
+    registrar_historial_respaldo_bd("COPIA_EXTERNA", str(destino), "OK", "Copia verificada", resultado["tamano_bytes"])
+    return {**resultado, "externa": str(destino)}
 
 
 def _normalizar_ruta_bak(ruta_bak: str) -> str:

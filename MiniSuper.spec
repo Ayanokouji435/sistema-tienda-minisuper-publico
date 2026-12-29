@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 from PyInstaller.utils.win32 import versioninfo as vi
 
 version = json.loads((Path(SPECPATH) / "frontend/package.json").read_text(encoding="utf-8"))["version"]
@@ -32,6 +32,8 @@ datas = [
 ]
 binaries = []
 hiddenimports = ["webview.platforms.winforms"]
+# El registro de widgets de ReportLab carga los códigos por nombre al importar QR.
+hiddenimports += collect_submodules("reportlab.graphics.barcode", filter=lambda name: not name.endswith(".test"))
 for package in ("webview", "pythonnet", "clr_loader", "uvicorn"):
     package_data, package_binaries, package_imports = collect_all(package)
     datas.extend(package_data)
