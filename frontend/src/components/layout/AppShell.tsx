@@ -118,7 +118,7 @@ const TITULOS: Record<string, string> = {
 }
 
 export function AppShell() {
-  const { user, logout } = useAuth()
+  const { user, logout, bdConectada } = useAuth()
   const { marca } = useIdentidad()
   const navigate = useNavigate()
   const location = useLocation()
@@ -152,8 +152,7 @@ export function AppShell() {
     }
   }, [logout, navigate])
 
-  const estadoBd = useApi<{ status: string; mensaje: string }>('/api/health/db')
-  const bdConectada = estadoBd.data?.status === 'ok'
+  const estadoBd = bdConectada === null ? 'Verificando…' : bdConectada ? 'BD conectada' : 'Reconectando…'
   const migracionGranel = useApi<{
     pendiente: boolean
     aplicada: boolean
@@ -325,14 +324,14 @@ export function AppShell() {
             <span
               role="status"
               aria-live="polite"
-              aria-label={bdConectada ? 'Base de datos conectada' : 'Sin conexión con la base de datos'}
+              aria-label={bdConectada ? 'Base de datos conectada' : estadoBd}
               className={`pill shrink-0 ${
                 bdConectada ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
               }`}
-              title={estadoBd.data?.mensaje ?? 'Verificando conexión…'}
+              title={estadoBd}
             >
               <span className={`h-2 w-2 rounded-full ${bdConectada ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-              <span className="hidden sm:inline">{bdConectada ? 'BD conectada' : 'Sin conexión'}</span>
+              <span className="hidden sm:inline">{estadoBd}</span>
             </span>
             <span className="pill shrink-0 bg-brand-50 text-brand-700">
               <ClipboardList className="h-3 w-3 shrink-0" />

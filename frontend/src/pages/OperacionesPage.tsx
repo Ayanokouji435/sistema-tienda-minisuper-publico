@@ -21,7 +21,9 @@ import {
 } from 'lucide-react'
 import client, { errorMessage } from '../api/client'
 import { useApi } from '../api/useApi'
-import { imprimirTicket, ReceiptPrint } from '../components/ReceiptPrint'
+import { useAuth } from '../auth/AuthContext'
+import { tienePermiso } from '../components/layout/AppShell'
+import { imprimirTicket, ReceiptPrint, TicketHistorial } from '../components/ReceiptPrint'
 import { CartPanel } from '../components/ventas/CartPanel'
 import {
   costoInicialCompra,
@@ -43,7 +45,7 @@ import { SearchableSelect, type SearchableOption } from '../components/ui/Search
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { TableData } from '../types'
-import { descargarCsv, dinero } from '../utils/csv'
+import { descargarBlob, descargarCsv, dinero } from '../utils/csv'
 
 /** Sólo fechas ISO reales: el backend hace CAST(? AS date) y rechazaría basura. */
 function fechaDesdeQuery(valor: string | null): string {
@@ -105,6 +107,10 @@ function Modal({ titulo, onCerrar, children, ancho = 'max-w-3xl' }: ModalProps) 
 function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   const esVenta = tipo === 'ventas'
   const esCompra = !esVenta
+  const { user, bdConectada } = useAuth()
+  const puedeCrear = tienePermiso(user, esVenta ? 'puede_crear_ventas' : 'puede_crear_compras')
+  const puedeVer = esCompra || tienePermiso(user, 'puede_ver_ventas')
+  const puedeExportar = tienePermiso(user, 'puede_exportar_reportes')
   // El dashboard enlaza a /ventas?desde=...&hasta=... para «ventas de hoy».
   const [searchParams] = useSearchParams()
   const [desde, setDesde] = useState(() => fechaDesdeQuery(searchParams.get('desde')))
@@ -114,8 +120,8 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   const desdeEfectivo = desde || '2020-01-01'
   const hastaEfectivo = hasta || '2030-12-31'
   const historial = useApi<TableData>(
-    `/api/${tipo}/historial?desde=${encodeURIComponent(desdeEfectivo)}` +
-      `&hasta=${encodeURIComponent(hastaEfectivo)}`,
+    puedeVer ? `/api/${tipo}/historial?desde=${encodeURIComponent(desdeEfectivo)}` +
+      `&hasta=${encodeURIComponent(hastaEfectivo)}` : null,
   )
   const [detalleId, setDetalleId] = useState<number | null>(null)
   const detalle = useApi<TableData>(detalleId ? `/api/${tipo}/${detalleId}/detalle` : null)
@@ -123,7 +129,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
 
   const [modalAbierto, setModalAbierto] = useState(false)
   const productos = useApi<TableData>(modalAbierto ? '/api/ventas/productos-para-carrito' : null)
-  const clientes = useApi<TableData>(esVenta ? '/api/clientes/opciones' : null)
+  const clientes = useApi<TableData>(esVenta && puedeCrear ? '/api/clientes/opciones' : null)
   const proveedores = useApi<TableData>(esCompra ? '/api/compras/proveedores-opciones' : null)
 
   const [items, setItems] = useState<ItemCarrito[]>([])
@@ -255,12 +261,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         params: { desde: desdeValor, hasta: hastaValor, formato: 'xlsx' },
         responseType: 'blob',
       })
-      const url = URL.createObjectURL(respuesta.data)
-      const enlace = document.createElement('a')
-      enlace.href = url
-      enlace.download = `${tipo}_${desdeValor}_${hastaValor}.xlsx`
-      enlace.click()
-      URL.revokeObjectURL(url)
+      descargarBlob(respuesta.data, `${tipo}_${desdeValor}_${hastaValor}.xlsx`)
     } catch (err: unknown) {
       setErrorExportacion('No se pudo exportar a Excel: ' + errorMessage(err))
     }
@@ -389,7 +390,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   async function enviar(evento: FormEvent<HTMLFormElement>) {
     evento.preventDefault()
     // Evita cobrar dos veces si Enter/doble clic alcanza a disparar otro submit.
-    if (guardando) return
+    if (guardando || bdConectada === false) return
     const problema = validar()
     if (problema) {
       setError(problema)
@@ -421,18 +422,16 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         setMensaje(
           `Venta #${respuesta.data.id_venta} registrada por ${dinero(respuesta.data.total)}.${cambiosTexto}`,
         )
-        // Tanto el visor tras guardar como el botón «Ver e imprimir ticket» usan
-        // ReceiptPrint -> GET /api/ventas/{id}/ticket (HTML con logo /icono.svg).
-        setIdTicket(respuesta.data.id_venta)
-        // El ticket se imprime al cerrar CUALQUIER venta;
-        // el cambio al cliente es sólo efectivo.
-        try {
-          await imprimirTicket(respuesta.data.id_venta)
-        } catch (err: unknown) {
-          setAvisoImpresion(
-            'La venta se guardó, pero no se pudo imprimir el ticket: ' +
-              `${errorMessage(err)} Usa «Ver e imprimir ticket» para reintentar.`,
-          )
+        if (puedeVer) {
+          setIdTicket(respuesta.data.id_venta)
+          try {
+            await imprimirTicket(respuesta.data.id_venta)
+          } catch (err: unknown) {
+            setAvisoImpresion(
+              'La venta se guardó, pero no se pudo imprimir el ticket: ' +
+                `${errorMessage(err)} Usa «Ver e imprimir ticket» para reintentar.`,
+            )
+          }
         }
       } else {
         const payload: CompraPayload = {
@@ -473,70 +472,75 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand-100 bg-brand-50/70 px-4 py-3 text-sm text-brand-800">
         <span className="flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
-          Registra {esVenta ? 'ventas' : 'compras'} y consulta el historial completo.
+          {puedeCrear ? (esVenta ? 'Registra una venta.' : 'Registra una compra.') : 'Consulta el historial de ventas.'}
         </span>
-        <button type="button" className="btn btn-primary whitespace-nowrap" onClick={abrirModal}>
-          <Plus className="h-4 w-4" /> Nueva {esVenta ? 'venta' : 'compra'}
-        </button>
+        {puedeCrear && (
+          <button type="button" className="btn btn-primary whitespace-nowrap" onClick={abrirModal}>
+            <Plus className="h-4 w-4" /> Nueva {esVenta ? 'venta' : 'compra'}
+          </button>
+        )}
       </div>
 
-      <SectionCard
-        titulo={esVenta ? 'Historial de ventas' : 'Historial de compras'}
-        subtitulo="Haz clic en una fila para ver el detalle de los productos"
-        acciones={
-          <div className="flex flex-wrap items-center gap-2">
-            <div>
-              <label className="label" htmlFor="historial-desde">Desde</label>
-              <input
-                id="historial-desde"
-                type="date"
-                className="input !w-auto !py-1.5"
-                value={desde}
-                onChange={(evento) => setDesde(evento.target.value)}
-              />
-            </div>
-            <div>
-              <label className="label" htmlFor="historial-hasta">Hasta</label>
-              <input
-                id="historial-hasta"
-                type="date"
-                className="input !w-auto !py-1.5"
-                value={hasta}
-                onChange={(evento) => setHasta(evento.target.value)}
-              />
-            </div>
-            <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => historial.reload()}>
-              <RefreshCw className="h-4 w-4" /> Actualizar
-            </button>
-            <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={exportarExcel}>
-              <FileSpreadsheet className="h-4 w-4" /> Exportar Excel
-            </button>
-            {historial.data && (
-              <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => descargarCsv(historial.data!, tipo)}>
-                <Download className="h-4 w-4" /> Exportar CSV
+      {puedeVer && (
+        <SectionCard
+          titulo={esVenta ? 'Historial de ventas' : 'Historial de compras'}
+          subtitulo="Haz clic en una fila para ver el detalle de los productos"
+          acciones={
+            <div className="flex flex-wrap items-center gap-2">
+              <div>
+                <label className="label" htmlFor="historial-desde">Desde</label>
+                <input
+                  id="historial-desde"
+                  type="date"
+                  className="input !w-auto !py-1.5"
+                  value={desde}
+                  onChange={(evento) => setDesde(evento.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="historial-hasta">Hasta</label>
+                <input
+                  id="historial-hasta"
+                  type="date"
+                  className="input !w-auto !py-1.5"
+                  value={hasta}
+                  onChange={(evento) => setHasta(evento.target.value)}
+                />
+              </div>
+              <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => historial.reload()}>
+                <RefreshCw className="h-4 w-4" /> Actualizar
               </button>
-            )}
-          </div>
-        }
-      >
-        {errorExportacion && (
-          <p role="alert" className="px-5 py-2 text-xs text-rose-600">
-            {errorExportacion}
-          </p>
-        )}
-        {historial.data && (
-          <DataTable
-            data={historial.data}
-            pageSize={12}
-            onRowClick={(fila) => {
-              const indice = historial.data!.columns.indexOf(idKey)
-              const id = Number(indice >= 0 ? fila[indice] : fila[0])
-              if (id) setDetalleId(id)
-            }}
-          />
-        )}
-      </SectionCard>
-
+              {puedeExportar && (
+                <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={exportarExcel}>
+                  <FileSpreadsheet className="h-4 w-4" /> Exportar Excel
+                </button>
+              )}
+              {puedeExportar && historial.data && (
+                <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => descargarCsv(historial.data!, tipo)}>
+                  <Download className="h-4 w-4" /> Exportar CSV
+                </button>
+              )}
+            </div>
+          }
+        >
+          {errorExportacion && (
+            <p role="alert" className="px-5 py-2 text-xs text-rose-600">
+              {errorExportacion}
+            </p>
+          )}
+          {historial.data && (
+            <DataTable
+              data={historial.data}
+              pageSize={12}
+              onRowClick={(fila) => {
+                const indice = historial.data!.columns.indexOf(idKey)
+                const id = Number(indice >= 0 ? fila[indice] : fila[0])
+                if (id) setDetalleId(id)
+              }}
+            />
+          )}
+        </SectionCard>
+      )}
       {detalleId !== null && (
         <Modal
           titulo={
@@ -552,7 +556,10 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
           ) : detalle.error ? (
             <ErrorState mensaje={detalle.error} />
           ) : detalle.data ? (
-            <DataTable data={detalle.data} pageSize={8} />
+            <>
+              <DataTable data={detalle.data} pageSize={8} />
+              {esVenta && <TicketHistorial key={detalleId} idVenta={detalleId} />}
+            </>
           ) : null}
         </Modal>
       )}
@@ -779,7 +786,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                   <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => setModalAbierto(false)}>
                     Cerrar
                   </button>
-                  <button type="submit" className="btn btn-primary whitespace-nowrap" disabled={guardando || items.length === 0}>
+                  <button type="submit" className="btn btn-primary whitespace-nowrap" disabled={guardando || items.length === 0 || bdConectada === false}>
                     {guardando ? 'Guardando…' : `Confirmar ${esVenta ? 'venta' : 'compra'}`}
                   </button>
                 </div>

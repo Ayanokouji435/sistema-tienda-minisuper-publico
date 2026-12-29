@@ -11,6 +11,7 @@ Uso:
 
 La contraseña se escribe de forma oculta. Nunca se guarda en texto plano.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -18,6 +19,7 @@ import getpass
 import os
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import bcrypt
@@ -26,7 +28,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 USUARIO_RE = re.compile(r"^[A-Za-z0-9._-]{3,80}$")
-MIGRACIONES_REQUERIDAS = {"0001", "0002", "0003", "0004"}
+MIGRACIONES_REQUERIDAS = {"0001", "0002", "0003", "0004", "0005"}
 
 
 def _cargar_entorno() -> None:
@@ -63,19 +65,16 @@ def _conectar(db: str) -> pyodbc.Connection:
             f"PWD={os.getenv('DB_PASS', '')}",
             "Encrypt=no",
             "TrustServerCertificate=yes",
-            "Connection Timeout=15",
         ]
     )
-    return pyodbc.connect(cadena, autocommit=False)
+    return pyodbc.connect(cadena, timeout=15, autocommit=False)
 
 
 def _validar_esquema(cur: pyodbc.Cursor) -> None:
     faltantes = [
         tabla
         for tabla in ("empleado", "estatus", "cliente", "schema_migrations")
-        if not cur.execute(
-            "SELECT OBJECT_ID(?, N'U');", (f"dbo.{tabla}",)
-        ).fetchone()[0]
+        if not cur.execute("SELECT OBJECT_ID(?, N'U');", (f"dbo.{tabla}",)).fetchone()[0]
     ]
     if faltantes:
         raise SystemExit(
@@ -158,23 +157,36 @@ def main() -> int:
     print("Listo: se creó el DUENO inicial y los catálogos técnicos mínimos.")
     print(f"Usuario: {usuario}")
     print("Contraseña: la que escribiste (no se muestra ni se guarda en texto plano).")
-    print("Abre la aplicación y cambia la contraseña desde el catálogo de empleados si lo necesitas.")
+    print(
+        "Abre la aplicación y cambia la contraseña desde el catálogo de empleados si lo necesitas."
+    )
     return 0
 
 
 def hay_dueno(cur: pyodbc.Cursor) -> bool:
-    return bool(cur.execute(
-        """
-        SELECT 1 FROM dbo.empleado
+    return bool(
+        cur.execute(
+            """
+        SELECT 1 FROM dbo.empleado WITH (UPDLOCK, HOLDLOCK)
         WHERE rol = 'DUENO' AND ISNULL(eliminado, 0) = 0
           AND ISNULL(id_estatus, 1) = 1;
         """
-    ).fetchone())
+        ).fetchone()
+    )
 
 
-def registrar_dueno(db: str, usuario: str, nombre: str, password: str) -> None:
+def registrar_dueno(
+    db: str,
+    usuario: str,
+    nombre: str,
+    password: str,
+    *,
+    guardar_identidad: Callable[[], None] | None = None,
+) -> None:
     if not USUARIO_RE.fullmatch(usuario):
-        raise SystemExit("Usuario inválido: usa de 3 a 80 letras, números, punto, guion o guion bajo.")
+        raise SystemExit(
+            "Usuario inválido: usa de 3 a 80 letras, números, punto, guion o guion bajo."
+        )
     if not nombre or len(nombre) > 120:
         raise SystemExit("El nombre debe tener entre 1 y 120 caracteres.")
     if len(password) < 10 or len(password.encode("utf-8")) > 72:
@@ -221,6 +233,8 @@ def registrar_dueno(db: str, usuario: str, nombre: str, password: str) -> None:
             """,
             (nombre, usuario, hash_password),
         )
+        if guardar_identidad:
+            guardar_identidad()
         cn.commit()
     except SystemExit:
         cn.rollback()
@@ -230,6 +244,7 @@ def registrar_dueno(db: str, usuario: str, nombre: str, password: str) -> None:
         raise
     finally:
         cn.close()
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

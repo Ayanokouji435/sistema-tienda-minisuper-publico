@@ -1,4 +1,5 @@
 """Identidad de la tienda, guardada por instalación."""
+
 from __future__ import annotations
 
 import base64
@@ -46,7 +47,8 @@ class Marca:
             else:
                 datos[f"logo_{tipo}"] = defecto
         return {
-            **datos, "principal_personalizado": self.principal is not None,
+            **datos,
+            "principal_personalizado": self.principal is not None,
             "secundario_personalizado": self.secundario is not None,
         }
 
@@ -67,14 +69,28 @@ def leer_marca() -> Marca:
         return Marca(
             nombre=datos["nombre"],
             subtitulo=datos["subtitulo"],
-            principal=base64.b64decode(datos["principal"], validate=True) if datos.get("principal") else None,
-            secundario=base64.b64decode(datos["secundario"], validate=True) if datos.get("secundario") else None,
+            principal=base64.b64decode(datos["principal"], validate=True)
+            if datos.get("principal")
+            else None,
+            secundario=base64.b64decode(datos["secundario"], validate=True)
+            if datos.get("secundario")
+            else None,
         )
     except FileNotFoundError:
         return Marca()
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
         _logger.warning("No se pudo leer la identidad de la tienda", exc_info=True)
         return Marca()
+
+
+def textos_marca(nombre: str, subtitulo: str) -> dict[str, str]:
+    nombre = " ".join(nombre.split())
+    subtitulo = " ".join(subtitulo.split())
+    if not nombre:
+        raise ValueError("Escribe el nombre de la tienda.")
+    if max(len(nombre), len(subtitulo)) > 70:
+        raise ValueError("Usa hasta 70 caracteres en cada campo.")
+    return {"nombre": nombre, "subtitulo": subtitulo}
 
 
 def actualizar_marca(**cambios: str | bytes | None) -> Marca:
@@ -90,7 +106,10 @@ def actualizar_marca(**cambios: str | bytes | None) -> Marca:
         temporal = None
         try:
             with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=archivo.parent, delete=False,
+                mode="w",
+                encoding="utf-8",
+                dir=archivo.parent,
+                delete=False,
             ) as salida:
                 temporal = Path(salida.name)
                 json.dump(datos, salida, ensure_ascii=False)

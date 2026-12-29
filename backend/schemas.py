@@ -1,4 +1,5 @@
 """Modelos Pydantic del contrato API."""
+
 from __future__ import annotations
 
 import math
@@ -15,7 +16,7 @@ class LoginRequest(BaseModel):
 class RegisterRequest(BaseModel):
     """Registro publico: los campos se validan en el router para dar errores 400 claros."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     nombre: str = Field(default="", max_length=120)
     usuario: str = Field(default="", max_length=80)

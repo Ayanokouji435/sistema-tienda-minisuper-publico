@@ -10,7 +10,7 @@ const MAX_INTENTOS = 3
 const SEGUNDOS_BLOQUEO = 30
 
 export function LoginPage() {
-  const { login } = useAuth()
+  const { login, bdConectada } = useAuth()
   const { marca } = useIdentidad()
   const navigate = useNavigate()
   const location = useLocation()
@@ -50,7 +50,7 @@ export function LoginPage() {
   const enviar = async (event: FormEvent) => {
     event.preventDefault()
     setError('')
-    if (bloqueado) return
+    if (bloqueado || bdConectada === false) return
     if (!usuario.trim() || !password) {
       setError('Ingresa tu usuario y contraseña.')
       return
@@ -61,6 +61,7 @@ export function LoginPage() {
       navigate('/', { replace: true })
     } catch (err: unknown) {
       const estado = (err as { response?: { status?: number } })?.response?.status
+      if (estado === 503) return
       if (estado !== 401) {
         setError(estado === 429
           ? 'Demasiados intentos. Espera un momento antes de volver a intentarlo.'
@@ -216,7 +217,10 @@ export function LoginPage() {
                 </div>
               )}
 
-              <button type="submit" className="btn btn-primary flex w-full items-center justify-center !py-3" disabled={enviando || bloqueado}>
+              {bdConectada === false && (
+                <p role="status" className="text-sm text-amber-700">Reconectando con la base de datos…</p>
+              )}
+              <button type="submit" className="btn btn-primary flex w-full items-center justify-center !py-3" disabled={enviando || bloqueado || bdConectada === false}>
                 <span className="inline-flex items-center justify-center gap-2">
                   {enviando ? <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" /> : null}
                   {enviando ? 'Ingresando…' : 'Iniciar sesión'}

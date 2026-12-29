@@ -8,10 +8,8 @@ Uso:
     .venv\\Scripts\\python.exe desktop\\main.py --no-window   # solo servidor, para pruebas
     .venv\\Scripts\\python.exe desktop\\main.py --backup-auto # respaldo semanal (tarea de Windows)
 
-La bandera ``--backup-auto`` es la que instala la tarea programada del legado
-(poe_final_2.2.py:841-879 y 10684-10700): ejecuta el respaldo sin abrir Docker,
-servidor ni ventana y termina con 0/1 como ``ejecutar_respaldo_automatico_cli``.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -31,9 +29,6 @@ from dotenv import load_dotenv
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-from desktop import setup_runtime
-from backend.branding import leer_marca
 
 LOG_FILE = Path(tempfile.gettempdir()) / "mini_super_launcher.log"
 COMPOSE = ROOT / "compose.yaml"
@@ -66,15 +61,8 @@ def _cargar_env_externo() -> None:
         load_dotenv(ruta, override=False)
 
 
-# El .env externo se carga antes de cualquier import de backend.legacy.
-if INSTALADO:
-    setup_runtime.cargar_configuracion()
-else:
-    _cargar_env_externo()
-
-
 def configurar_logging() -> None:
-    """Un único FileHandler en %TEMP% (legacy.py detecta y respeta este handler)."""
+    """Un único FileHandler en %TEMP%."""
     logging.basicConfig(
         filename=LOG_FILE,
         level=logging.INFO,
@@ -92,35 +80,7 @@ def log(mensaje: str) -> None:
     """Deja constancia también en archivo para poder diagnosticar el .exe sin consola."""
     linea = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {mensaje}"
     print(linea, flush=True)
-    try:
-        LOGGER.info(linea)
-    except Exception:
-        pass
-
-
-class Api:
-    """Puente JS -> Python, expuesto al frontend como ``window.pywebview.api``."""
-
-    def cerrar_app(self) -> None:
-        """Cierra la ventana a petición del frontend.
-
-        El legado hacía ``sys.exit()`` al tercer intento fallido de login
-        (poe_final_2.2.py:8832-8836): la aplicación se cerraba por completo.
-        Aquí el frontend decide cuándo llamar a este método y nosotros cerramos
-        la ventana nativa; al destruirla, ``webview.start()`` retorna y el
-        proceso termina limpiamente (el servidor local es un hilo daemon).
-        """
-        log("[Seguridad] 3 intentos fallidos: cerrando la aplicación (paridad con el legado).")
-        try:
-            import webview
-
-            webview.destroy_window()
-            log("[Seguridad] Ventana destruida correctamente.")
-        except Exception as exc:
-            log(f"[Seguridad] No se pudo destruir la ventana ({exc}); forzando salida.")
-        # Si destroy_window() no terminó el proceso (p. ej. queda algún hilo no
-        # daemon), una salida controlada con código 0 evita dejar la app colgada.
-        sys.exit(0)
+    LOGGER.info(linea)
 
 
 def _puerto_libre() -> int:
@@ -131,6 +91,8 @@ def _puerto_libre() -> int:
 
 def asegurar_base_de_datos() -> None:
     """Inicia Docker Desktop y el contenedor de SQL Server cuando sea necesario."""
+    from desktop import setup_runtime
+
     if os.getenv("TIENDA_SKIP_DOCKER") == "1":
         return
     if not INSTALADO:
@@ -151,26 +113,36 @@ def asegurar_base_de_datos() -> None:
         log(f"[BD] No se pudo usar Docker ({exc}). Se continúa con la BD configurada.")
 
 
-# 180 s intencionados: alineados con el bootstrap de 120 s (no reducir).
-def esperar_servidor(puerto: int, timeout: float = 180) -> None:
-    """Comprueba el servidor con un socket directo (sin urllib ni proxies)."""
-    peticion = b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-    limite = time.time() + timeout
-    while time.time() < limite:
+@contextmanager
+def servidor_local(servidor, timeout: float = 180):
+    """Mantiene la API activa mientras se usa la ventana y espera el cierre de la BD."""
+
+    def iniciar() -> None:
         try:
-            with socket.create_connection(("127.0.0.1", puerto), timeout=1) as conexion:
-                conexion.sendall(peticion)
-                primera_linea = conexion.recv(128).split(b"\r\n", 1)[0]
-                if b"200" in primera_linea:
-                    return
+            servidor.run()
         except Exception:
-            pass
-        time.sleep(0.3)
-    raise RuntimeError("El servidor local no respondió a tiempo.")
+            LOGGER.exception("Fallo en el servidor local")
+
+    hilo = threading.Thread(target=iniciar, daemon=True, name="servidor-local")
+    hilo.start()
+    try:
+        limite = time.monotonic() + timeout
+        # Uvicorn marca su propio arranque al completar el lifespan y abrir el puerto.
+        while not servidor.started:
+            if not hilo.is_alive():
+                raise RuntimeError("No se pudo iniciar el servidor local. Revisa el registro.")
+            if time.monotonic() >= limite:
+                raise RuntimeError("El servidor local no respondió a tiempo.")
+            hilo.join(0.1)
+        yield
+    finally:
+        servidor.should_exit = True
+        if servidor.started:
+            hilo.join()
 
 
 def icono_ventana(logo: bytes | None = None) -> str | None:
-    """Convierte el logotipo del legado en un .ico para ``webview.start(icon=...)``.
+    """Convierte el logotipo de la tienda en un .ico para ``webview.start(icon=...)``.
 
     pywebview toma el icono en ``start`` (no en ``create_window``) y Windows
     necesita un .ico, aunque el legado guarde el logo como SVG (icono.svg).
@@ -189,7 +161,10 @@ def icono_ventana(logo: bytes | None = None) -> str | None:
 
         if logo is not None:
             imagen = QImage.fromData(logo, "PNG").scaled(
-                256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation,
+                256,
+                256,
+                Qt.KeepAspectRatio,
+                Qt.SmoothTransformation,
             )
         elif svg.is_file():
             render = QSvgRenderer(str(svg))
@@ -211,19 +186,19 @@ def icono_ventana(logo: bytes | None = None) -> str | None:
 
         if imagen is not None and imagen.save(str(destino), "ICO"):
             return str(destino)
-    except Exception as exc:
+    except (OSError, ImportError, RuntimeError, ValueError, TypeError) as exc:
         log(f"[Ventana] No se pudo preparar el icono: {exc}")
     return None
 
 
 def ejecutar_backup_auto() -> int:
-    """Modo consola del legado: sólo espera la BD, prepara el esquema y respalda."""
+    """Modo consola de la tienda: sólo espera la BD, prepara el esquema y respalda."""
     try:
-        from backend.legacy import legacy as modulo_legado
+        from backend.respaldos import ejecutar_respaldo_automatico_cli
 
-        return int(modulo_legado.ejecutar_respaldo_automatico_cli())
+        return int(ejecutar_respaldo_automatico_cli())
     except Exception as exc:
-        log(f"[Respaldos] Falló el respaldo automático: {exc}")
+        LOGGER.exception("Falló el respaldo automático")
         print(f"Error en respaldo automático: {exc}", file=sys.stderr)
         return 1
 
@@ -231,6 +206,7 @@ def ejecutar_backup_auto() -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Mini Super - aplicación de escritorio")
     parser.add_argument("--no-window", action="store_true", help="No abrir la ventana (pruebas)")
+    parser.add_argument("--configurar", action="store_true", help="Preparar la instalación y salir")
     parser.add_argument("--port", type=int, default=0, help="Puerto fijo (0 = automático)")
     parser.add_argument(
         "--backup-auto",
@@ -240,15 +216,21 @@ def main() -> None:
     parser.add_argument("--respaldo-automatico", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
-    configurar_logging()
+    from desktop import setup_runtime
 
-    # Igual que el __main__ del legado: la bandera se atiende ANTES de crear
-    # QApplication, levantar Docker o abrir la ventana (poe_final_2.2.py:10698).
+    configurar_logging()
+    # Cargar el entorno antes de que backend.config lea los datos de conexión.
+    if INSTALADO:
+        setup_runtime.cargar_configuracion()
+    else:
+        _cargar_env_externo()
+
     if args.backup_auto or args.respaldo_automatico:
         raise SystemExit(ejecutar_backup_auto())
 
     if INSTALADO:
         import ctypes
+
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MiniSuper.Desktop")
         mutex = setup_runtime.instancia_unica()
         if mutex is None:
@@ -256,12 +238,16 @@ def main() -> None:
         if not setup_runtime.READY.exists() and not setup_runtime.configurar_con_ventana(COMPOSE):
             return
 
+    if args.configurar:
+        return
+
     log("Mini Super · iniciando aplicación de escritorio…")
     asegurar_base_de_datos()
 
     puerto = args.port or _puerto_libre()
 
     import uvicorn
+
     from backend.app import app
 
     servidor = uvicorn.Server(
@@ -275,28 +261,15 @@ def main() -> None:
         )
     )
 
-    def iniciar_servidor() -> None:
-        try:
-            servidor.run()
-        except Exception:
-            log("Fallo en el servidor local:\n" + traceback.format_exc())
+    with servidor_local(servidor):
+        ejecutar_interfaz(puerto, args.no_window)
 
-    hilo = threading.Thread(target=iniciar_servidor, daemon=True, name="servidor-local")
-    hilo.start()
 
-    # La espera a la BD (legacy.wait_for_db, 15 intentos x 3 s) la hace el
-    # lifespan de backend.app, que es la unica fuente de verdad para uvicorn y
-    # para este lanzador. No se llama aqui para no duplicar los reintentos ni
-    # bloquear el hilo principal. Uvicorn ejecuta lifespan.startup() ANTES de
-    # abrir el socket de escucha, por lo que este socket check (GET
-    # /api/health) ya garantiza que la BD fue esperada, el esquema validado y
-    # el banner de granel registrado antes de abrir la ventana.
-    esperar_servidor(puerto)
-
+def ejecutar_interfaz(puerto: int, sin_ventana: bool) -> None:
     url = f"http://127.0.0.1:{puerto}/"
     log(f"Listo. Interfaz disponible en {url}")
 
-    if args.no_window:
+    if sin_ventana:
         log("Modo sin ventana: Ctrl+C para salir.")
         try:
             while True:
@@ -306,11 +279,14 @@ def main() -> None:
 
     import webview
 
+    from backend.branding import leer_marca
+
+    # WebView2 cancela los CSV, PDF y Excel antes de abrir «Guardar como» si se omite.
+    webview.settings["ALLOW_DOWNLOADS"] = True
     marca = leer_marca()
     titulo = marca.titulo
     icono = icono_ventana(marca.principal)
     log(f"Ventana: {titulo} · icono={'sí' if icono else 'no'}")
-    log("API JS registrada: window.pywebview.api.cerrar_app() (cierre al 3.er intento).")
 
     webview.create_window(
         titulo,
@@ -321,7 +297,6 @@ def main() -> None:
         resizable=True,
         fullscreen=True,
         background_color="#0f172a",
-        js_api=Api(),
     )
     webview.start(icon=icono)
 
@@ -334,7 +309,11 @@ if __name__ == "__main__":
             raise
         LOGGER.exception("Error al iniciar Mini Super")
         import ctypes
+
         ctypes.windll.user32.MessageBoxW(
-            None, f"{exc}\n\nRegistro: {LOG_FILE}", "Mini Super", 0x10,
+            None,
+            f"{exc}\n\nRegistro: {LOG_FILE}",
+            "Mini Super",
+            0x10,
         )
         raise SystemExit(1) from None

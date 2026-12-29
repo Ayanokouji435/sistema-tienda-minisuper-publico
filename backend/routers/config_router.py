@@ -4,18 +4,33 @@ Expone una lectura/escritura genérica y validada de los ajustes que el legado
 guarda con ``get_app_setting`` / ``set_app_setting`` (por ejemplo
 ``ticket_printer_name`` para la impresora térmica).
 """
+
 from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..auth import require_admin
-from ..branding import MAX_LOGO_BYTES, actualizar_marca, leer_marca, normalizar_logo
-from ..legacy import legacy
+from .. import ajustes
+from ..auth import Administrador
+from ..branding import (
+    MAX_LOGO_BYTES,
+    actualizar_marca,
+    leer_marca,
+    normalizar_logo,
+    textos_marca,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,20 +58,21 @@ def obtener_logo(tipo: Literal["principal", "secundario"]) -> Response:
 
 @identidad_router.put("")
 def guardar_identidad(
-    nombre: str = Form(max_length=70),
-    subtitulo: str = Form(default="", max_length=70),
-    principal: UploadFile | None = File(default=None),
-    secundario: UploadFile | None = File(default=None),
-    quitar_principal: bool = Form(default=False),
-    quitar_secundario: bool = Form(default=False),
-    _user: dict[str, Any] = Depends(require_admin),
+    nombre: Annotated[str, Form(max_length=70)],
+    _user: Administrador,
+    subtitulo: Annotated[str, Form(max_length=70)] = "",
+    principal: Annotated[UploadFile | None, File()] = None,
+    secundario: Annotated[UploadFile | None, File()] = None,
+    quitar_principal: Annotated[bool, Form()] = False,
+    quitar_secundario: Annotated[bool, Form()] = False,
 ) -> dict[str, str | bool]:
-    nombre = " ".join(nombre.split())
-    if not nombre:
-        raise HTTPException(status_code=422, detail="Escribe el nombre de la tienda.")
-    cambios = {"nombre": nombre, "subtitulo": " ".join(subtitulo.split())}
+    try:
+        cambios: dict[str, str | bytes | None] = dict(textos_marca(nombre, subtitulo))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     for tipo, archivo, quitar in (
-        ("principal", principal, quitar_principal), ("secundario", secundario, quitar_secundario),
+        ("principal", principal, quitar_principal),
+        ("secundario", secundario, quitar_secundario),
     ):
         if archivo is not None:
             try:
@@ -87,29 +103,20 @@ def _validar_clave(clave: str) -> str:
 
 
 @router.get("/{clave}")
-def obtener_config(
-    clave: str,
-    _user: dict[str, Any] = Depends(require_admin),
-) -> dict[str, Any]:
+def obtener_config(clave: str, _user: Administrador) -> dict[str, Any]:
     """Lee un ajuste de app_config; si no existe devuelve ``valor: null``."""
     clave = _validar_clave(clave)
-    return {"clave": clave, "valor": legacy.get_app_setting(clave, None)}
+    return {"clave": clave, "valor": ajustes.get_app_setting(clave, None)}
 
 
 @router.put("/{clave}")
-def guardar_config(
-    clave: str,
-    request: ConfigValorRequest,
-    _user: dict[str, Any] = Depends(require_admin),
-) -> dict[str, Any]:
+def guardar_config(clave: str, request: ConfigValorRequest, _user: Administrador) -> dict[str, Any]:
     """Inserta o actualiza (upsert) un ajuste en app_config."""
     clave = _validar_clave(clave)
     valor = (request.valor or "").strip() or None
     try:
-        legacy.set_app_setting(clave, valor)
-    except Exception as exc:  # noqa: BLE001 - errores de pyodbc muy variados
+        ajustes.set_app_setting(clave, valor)
+    except Exception as exc:
         logger.exception("No se pudo guardar la configuración %s", clave)
-        raise HTTPException(
-            status_code=500, detail="No se pudo guardar la configuración."
-        ) from exc
+        raise HTTPException(status_code=500, detail="No se pudo guardar la configuración.") from exc
     return {"ok": True, "clave": clave, "valor": valor}

@@ -3,9 +3,9 @@
 Arranque:
     .venv\\Scripts\\uvicorn.exe backend.app:app --reload --port 8000
 """
+
 from __future__ import annotations
 
-import logging
 import os
 import sys
 from pathlib import Path
@@ -15,11 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import db
 from .auth import SESSION_COOKIE
 from .bootstrap import lifespan
-from .legacy import legacy
-
-logger = logging.getLogger(__name__)
 from .routers import (
     auth_router,
     catalogos_router,
@@ -41,7 +39,7 @@ _DOCS_ACTIVOS = (os.getenv("ENABLE_API_DOCS") or "").strip().lower() in {"1", "t
 app = FastAPI(
     title="Sistema Tienda API",
     description="API de la migracion de interfaz a React",
-    version="0.1.0",
+    version="1.0.2",
     lifespan=lifespan,
     # Swagger y OpenAPI no se publican en la instalacion de escritorio.
     docs_url="/docs" if _DOCS_ACTIVOS else None,
@@ -96,9 +94,7 @@ async def seguridad_http(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault(
-        "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
-    )
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     if request.url.scheme == "https":
         # Solo se emite sobre HTTPS; el escritorio local usa HTTP y no debe
         # quedar fijado a HSTS en el navegador.
@@ -134,14 +130,18 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/api/health/db", tags=["health"])
-def health_db() -> dict[str, str]:
-    try:
-        legacy.db_fetchone("SELECT 1")
-        return {"status": "ok", "mensaje": "Base de datos conectada"}
-    except Exception:
-        logger.exception("Fallo la comprobación de la base de datos")
-        return {"status": "error", "mensaje": "No se pudo conectar a la base de datos"}
+app.get("/api/health/db", tags=["health"])(salud_router.db)
+
+
+@app.exception_handler(db.DatabaseUnavailable)
+async def base_no_disponible(_request: Request, _exc: db.DatabaseUnavailable) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Conexión interrumpida. Verifica el historial antes de repetir una operación."
+        },
+        headers={"Retry-After": "2"},
+    )
 
 
 def _frontend_dist() -> Path:

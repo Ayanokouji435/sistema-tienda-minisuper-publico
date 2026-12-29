@@ -1,10 +1,11 @@
-"""Conversiones para que los datos del legado (Decimal, fechas, tuplas) viajen bien por JSON."""
+"""Conversiones para que los datos de SQL Server (Decimal, fechas, tuplas) viajen bien por JSON."""
+
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Iterable
+from typing import Any
 
 import pyodbc
 
@@ -43,6 +44,7 @@ def texto_excel_seguro(value: Any) -> Any:
 def table_payload(columns: Sequence[str], rows: Iterable[Sequence[Any]]) -> dict[str, Any]:
     clean_rows = [[json_safe(cell) for cell in row] for row in rows]
     return {"columns": [str(c) for c in columns], "rows": clean_rows, "total": len(clean_rows)}
+
 
 def ocultar_columnas(tabla: Mapping[str, Any], nombres: set[str]) -> dict[str, Any]:
     """Quita columnas sensibles de un payload ya construido con table_payload."""

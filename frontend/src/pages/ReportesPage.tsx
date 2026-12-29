@@ -14,11 +14,13 @@ import { Download, FileSpreadsheet, FileText, Printer, RefreshCw, X } from 'luci
 import client, { errorMessage } from '../api/client'
 import { useApi } from '../api/useApi'
 import { DataTable } from '../components/ui/DataTable'
+import { TicketHistorial } from '../components/ReceiptPrint'
+import { haceDias, hoy } from '../utils/fechas'
 import { KpiCard } from '../components/ui/KpiCard'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { CellValue, TableData } from '../types'
-import { dinero, numero } from '../utils/csv'
+import { descargarBlob, dinero, numero } from '../utils/csv'
 
 type ClavePeriodo = 'HOY' | 'SEMANA' | 'QUINCENA' | 'MES' | 'MES_ANTERIOR' | 'CUSTOM'
 
@@ -75,16 +77,6 @@ interface Comparativo {
   resumen?: string
 }
 
-function hoy(): string {
-  return new Date().toISOString().slice(0, 10)
-}
-
-function haceDias(dias: number): string {
-  const fecha = new Date()
-  fecha.setDate(fecha.getDate() - dias)
-  return fecha.toISOString().slice(0, 10)
-}
-
 function aTabla(columnas: string[], filas: CellValue[][]): TableData {
   return { columns: columnas, rows: filas, total: filas.length }
 }
@@ -98,15 +90,6 @@ function fechaArchivo(): string {
   const dia = String(ahora.getDate()).padStart(2, '0')
   const mes = String(ahora.getMonth() + 1).padStart(2, '0')
   return `${dia}-${mes}-${ahora.getFullYear()}`
-}
-
-function descargarBlob(blob: Blob, nombre: string): void {
-  const url = URL.createObjectURL(blob)
-  const enlace = document.createElement('a')
-  enlace.href = url
-  enlace.download = nombre
-  enlace.click()
-  URL.revokeObjectURL(url)
 }
 
 /** Con responseType='blob' el detail de FastAPI llega como blob: se decodifica. */
@@ -321,7 +304,7 @@ export function ReportesPage() {
 
       {detalle !== null && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-ink-900/50 p-4" onClick={() => setDetalle(null)}>
-          <div className="card w-full max-w-3xl" onClick={(event) => event.stopPropagation()}>
+          <div className="card max-h-[90vh] w-full max-w-3xl overflow-y-auto" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
             <header className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
               <h2 className="text-sm font-bold text-ink-900">Detalle de venta #{detalle}</h2>
               <button type="button" className="rounded-lg p-1.5 hover:bg-slate-100" onClick={() => setDetalle(null)} aria-label="Cerrar detalle">
@@ -329,7 +312,10 @@ export function ReportesPage() {
               </button>
             </header>
             {detalleData.loading ? <LoadingState /> : detalleData.error ? <ErrorState mensaje={detalleData.error} /> : detalleData.data ? (
-              <DataTable data={detalleData.data} pageSize={8} />
+              <>
+                <DataTable data={detalleData.data} pageSize={8} />
+                <TicketHistorial key={detalle} idVenta={detalle} />
+              </>
             ) : null}
           </div>
         </div>

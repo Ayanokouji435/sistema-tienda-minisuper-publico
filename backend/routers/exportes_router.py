@@ -1,16 +1,8 @@
 """Exportaciones a Excel (openpyxl) y PDF (reportlab).
 
-La exportación a Excel reconstruye en memoria (BytesIO) el mismo formato del
-legado ``poe_final_2.2.py``: hoja Resumen, formatos monetarios MX, tablas con
-estilo Medium9, fila de ``=SUM()`` y encabezados congelados. Al no escribir en
-la carpeta Documents se elimina el fallback por "archivo en uso" del legado;
-si aun así falla el buffer en memoria se intenta un archivo temporal con
-nombre alterno (mismo espíritu que ``export_tables_to_excel``).
-
-El PDF se genera con **reportlab** (sin QPrinter, sin GUI): cabecera con el
-logo de la tienda, resumen, tablas de detalle, totales y pie de página. Por eso
-funciona también en modo headless y nunca devuelve 501.
+Los archivos se generan en memoria, sin interfaz gráfica.
 """
+
 from __future__ import annotations
 
 import io
@@ -18,13 +10,16 @@ import logging
 import re
 import sys
 import tempfile
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path as PathParam, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import Path as PathParam
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
+from openpyxl.drawing.image import Image as ExcelImage
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
@@ -39,13 +34,13 @@ from reportlab.platypus import (
     Paragraph,
     SimpleDocTemplate,
     Spacer,
-    Table as PdfTable,
-    TableStyle as PdfTableStyle,
 )
+from reportlab.platypus import Table as PdfTable
+from reportlab.platypus import TableStyle as PdfTableStyle
 
-from ..auth import require_permission
+from .. import db, fechas, formatos, historial, reportes
+from ..auth import require_admin, require_permission
 from ..branding import leer_marca
-from ..legacy import legacy
 from ..utils import json_safe, texto_excel_seguro
 
 logger = logging.getLogger(__name__)
@@ -69,14 +64,25 @@ LEFT = Alignment(horizontal="left", vertical="center", indent=1)
 RIGHT = Alignment(horizontal="right", vertical="center")
 
 MONEY_KEYWORDS = (
-    "total", "precio", "costo", "importe", "monto", "pago", "cambio",
-    "utilidad", "descuento", "valor", "subtotal", "diferencia", "ahorro",
+    "total",
+    "precio",
+    "costo",
+    "importe",
+    "monto",
+    "pago",
+    "cambio",
+    "utilidad",
+    "descuento",
+    "valor",
+    "subtotal",
+    "diferencia",
+    "ahorro",
     "ticket promedio",
 )
 DATE_KEYWORDS = ("fecha", "dia", "día", "creado en", "actualizado en")
 
 HISTORIAL_CORTE_SQL = """
-    SELECT TOP 500 c.id_corte, c.fecha, e.nombre AS empleado,
+    SELECT c.id_corte, c.fecha, e.nombre AS empleado,
            c.total_sistema, c.total_fisico, c.diferencia, c.nota
     FROM dbo.corte_caja c
     LEFT JOIN dbo.empleado e ON e.id_empleado = c.id_empleado
@@ -85,7 +91,7 @@ HISTORIAL_CORTE_SQL = """
 """
 
 # Los emojis de los bloques del Excel no existen en Helvetica (fuente del PDF).
-_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2190-\u2BFF\uFE0F\u200D]")
+_EMOJI_RE = re.compile("[\U0001f000-\U0001faff\u2190-\u2bff\ufe0f\u200d]")
 
 
 def _fecha_iso(valor: str, nombre: str) -> str:
@@ -114,7 +120,7 @@ def _rango(desde: str, hasta: str) -> tuple[str, str]:
 def _mx(valor: Any) -> str:
     """Fechas en formato mexicano dd/MM/yyyy (helper del legado)."""
     try:
-        return legacy._format_fecha_mx(valor)
+        return formatos.format_fecha_mx(valor)
     except Exception:  # noqa: BLE001 - el valor puede ser un tipo inesperado
         return str(valor or "")
 
@@ -165,16 +171,17 @@ def _autosize(ws: Any) -> None:
         if not columna:
             continue
         letra = columna[0].column_letter
-        largo = 0
-        for celda in columna:
-            try:
-                largo = max(largo, len(str(celda.value or "")))
-            except Exception:  # noqa: BLE001
-                pass
+        largo = max(len(str(celda.value or "")) for celda in columna)
         ws.column_dimensions[letra].width = min(max(largo + 3, 12), 42)
 
 
-def _escribir_resumen(ws: Any, titulo: str, desde: str, hasta: str, bloques: list[tuple[str, list[tuple[str, Any, bool]]]]) -> None:
+def _escribir_resumen(
+    ws: Any,
+    titulo: str,
+    desde: str,
+    hasta: str,
+    bloques: list[tuple[str, list[tuple[str, Any, bool]]]],
+) -> None:
     """Hoja Resumen con bloques etiqueta/valor y formatos monetarios MX."""
     ws.column_dimensions["A"].width = 36
     ws.column_dimensions["B"].width = 24
@@ -218,16 +225,11 @@ def _escribir_resumen(ws: Any, titulo: str, desde: str, hasta: str, bloques: lis
     ws.freeze_panes = "A3"
 
 
-def _escribir_detalle(ws: Any, indice: int, headers: Sequence[str], rows: Sequence[Sequence[Any]], con_totales: bool) -> None:
+def _escribir_detalle(
+    ws: Any, indice: int, headers: Sequence[str], rows: Sequence[Sequence[Any]], con_totales: bool
+) -> None:
     """Hoja de detalle con estilo Medium9, money/date y fila =SUM()."""
-    money: set[int] = set()
-    fechas: set[int] = set()
-    for numero, cabecera in enumerate(headers, start=1):
-        clave = str(cabecera).strip().lower()
-        if any(palabra in clave for palabra in MONEY_KEYWORDS):
-            money.add(numero)
-        if clave in ("dia", "día") or any(palabra in clave for palabra in DATE_KEYWORDS):
-            fechas.add(numero)
+    money, fechas = _columnas_especiales(headers)
 
     ws.row_dimensions[1].height = 26
     for numero, cabecera in enumerate(headers, start=1):
@@ -256,7 +258,8 @@ def _escribir_detalle(ws: Any, indice: int, headers: Sequence[str], rows: Sequen
                 celda.value = valor
                 celda.number_format = QTY_FORMAT
                 celda.alignment = RIGHT
-                numericas.add(columna_idx)
+                if headers[columna_idx - 1].casefold() in {"cantidad", "unidades", "piezas"}:
+                    numericas.add(columna_idx)
             else:
                 celda.value = texto_excel_seguro(valor)
                 celda.alignment = LEFT
@@ -300,7 +303,9 @@ def _escribir_detalle(ws: Any, indice: int, headers: Sequence[str], rows: Sequen
     _autosize(ws)
 
 
-def _tablas(tipo: str, datos: dict[str, Any]) -> list[tuple[str, Sequence[Any], Sequence[Sequence[Any]], bool]]:
+def _tablas(
+    tipo: str, datos: dict[str, Any]
+) -> list[tuple[str, Sequence[Any], Sequence[Sequence[Any]], bool]]:
     """Selecta las tablas de detalle; la usan Excel y PDF con el mismo orden."""
     ventas = datos.get("sales", {})
     compras = datos.get("purchases", {})
@@ -311,10 +316,21 @@ def _tablas(tipo: str, datos: dict[str, Any]) -> list[tuple[str, Sequence[Any], 
     if tipo in {"ventas", "reporte"}:
         tablas.append(("Top ventas", ventas.get("top_cols", []), ventas.get("top_rows", []), True))
     if tipo in {"compras", "reporte"}:
-        tablas.append(("Proveedores", compras.get("prov_cols", []), compras.get("prov_rows", []), True))
+        tablas.append(
+            ("Proveedores", compras.get("prov_cols", []), compras.get("prov_rows", []), True)
+        )
     if tipo in {"inventario", "reporte"}:
-        tablas.append(("Stock bajo", inventario.get("low_cols", []), inventario.get("low_rows", []), False))
-        tablas.append(("Sin movimiento", inventario.get("no_move_cols", []), inventario.get("no_move_rows", []), False))
+        tablas.append(
+            ("Stock bajo", inventario.get("low_cols", []), inventario.get("low_rows", []), False)
+        )
+        tablas.append(
+            (
+                "Sin movimiento",
+                inventario.get("no_move_cols", []),
+                inventario.get("no_move_rows", []),
+                False,
+            )
+        )
     if tipo in {"corte", "reporte"}:
         tablas.append(("Corte", corte.get("cols", []), corte.get("rows", []), True))
     if tipo == "corte" and "historial_cols" in datos:
@@ -331,10 +347,24 @@ def _construir_workbook(tipo: str, datos: dict[str, Any], desde: str, hasta: str
     resumen = wb.active
     resumen.title = "Resumen"
     _escribir_resumen(resumen, _titulo(tipo), desde, hasta, _bloques(tipo, datos))
+    marca = leer_marca()
+    wb.properties.creator = marca.titulo
+    resumen.merge_cells("A3:B3")
+    resumen["A3"] = texto_excel_seguro(marca.titulo)
+    resumen["A3"].font = LBL_FONT
+    resumen["A3"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    resumen.row_dimensions[3].height = 18 * (1 + len(marca.titulo) // 48)
+    if logo := marca.logo("secundario"):
+        imagen = ExcelImage(io.BytesIO(logo))
+        escala = min(120 / imagen.width, 72 / imagen.height)
+        imagen.width *= escala
+        imagen.height *= escala
+        resumen.column_dimensions["C"].width = 19
+        resumen.add_image(imagen, "C1")
 
     for indice, (nombre, columnas, filas, totales) in enumerate(_tablas(tipo, datos)):
         ws = wb.create_sheet(title=nombre[:31])
-        headers = _limpiar_headers(legacy.pretty_cols(list(columnas)))
+        headers = _limpiar_headers(formatos.pretty_cols(list(columnas)))
         _escribir_detalle(ws, indice, headers, _filas(filas, len(headers)), totales)
     return wb
 
@@ -358,64 +388,93 @@ def _bloques(tipo: str, datos: dict[str, Any]) -> list[tuple[str, list[tuple[str
     bloques: list[tuple[str, list[tuple[str, Any, bool]]]] = []
 
     if tipo in {"ventas", "reporte"}:
-        bloques.append(("💰 Ventas", [
-            ("Total vendido", ventas.get("total", 0), True),
-            ("Transacciones", ventas.get("transacciones", 0), False),
-            ("Ticket promedio", ventas.get("ticket_promedio", 0), True),
-            ("Método de pago más usado", ventas.get("metodo_pago", "N/D"), False),
-            ("Utilidad estimada", ventas.get("utilidad", 0), True),
-        ]))
+        bloques.append(
+            (
+                "💰 Ventas",
+                [
+                    ("Total vendido", ventas.get("total", 0), True),
+                    ("Transacciones", ventas.get("transacciones", 0), False),
+                    ("Ticket promedio", ventas.get("ticket_promedio", 0), True),
+                    ("Método de pago más usado", ventas.get("metodo_pago", "N/D"), False),
+                    ("Utilidad estimada", ventas.get("utilidad", 0), True),
+                ],
+            )
+        )
     if tipo in {"compras", "reporte"}:
-        bloques.append(("🛒 Compras", [
-            ("Total comprado", compras.get("total", 0), True),
-            ("Órdenes", compras.get("ordenes", 0), False),
-        ]))
+        bloques.append(
+            (
+                "🛒 Compras",
+                [
+                    ("Total comprado", compras.get("total", 0), True),
+                    ("Órdenes", compras.get("ordenes", 0), False),
+                ],
+            )
+        )
     if tipo in {"inventario", "reporte"}:
-        bloques.append(("📦 Inventario", [
-            ("Valor total del inventario", inventario.get("valor_total", 0), True),
-            ("Productos con stock bajo", len(inventario.get("low_rows", [])), False),
-            ("Productos sin movimiento", len(inventario.get("no_move_rows", [])), False),
-        ]))
+        bloques.append(
+            (
+                "📦 Inventario",
+                [
+                    ("Valor total del inventario", inventario.get("valor_total", 0), True),
+                    ("Productos con stock bajo", len(inventario.get("low_rows", [])), False),
+                    ("Productos sin movimiento", len(inventario.get("no_move_rows", [])), False),
+                ],
+            )
+        )
     if tipo in {"corte", "reporte"}:
-        bloques.append(("🏦 Corte de caja", [
-            ("Total del periodo", corte.get("total", 0), True),
-        ]))
+        bloques.append(
+            (
+                "🏦 Corte de caja",
+                [
+                    ("Total del periodo", corte.get("total", 0), True),
+                ],
+            )
+        )
     if tipo == "reporte":
-        bloques.append(("📈 Comparativo", [
-            ("Corte periodo anterior", anterior.get("total", 0), True),
-            ("Variación %", legacy.percent_change(
-                float(corte.get("total", 0) or 0), float(anterior.get("total", 0) or 0)
-            ), False),
-        ]))
+        bloques.append(
+            (
+                "📈 Comparativo",
+                [
+                    ("Corte periodo anterior", anterior.get("total", 0), True),
+                    (
+                        "Variación %",
+                        fechas.percent_change(
+                            float(corte.get("total", 0) or 0), float(anterior.get("total", 0) or 0)
+                        ),
+                        False,
+                    ),
+                ],
+            )
+        )
     return bloques
 
 
 def _recoger_datos(tipo: str, desde: str, hasta: str) -> dict[str, Any]:
     datos: dict[str, Any] = {}
     if tipo in {"ventas", "reporte"}:
-        datos["sales"] = json_safe(legacy.fetch_sales_summary(desde, hasta))
+        datos["sales"] = json_safe(reportes.fetch_sales_summary(desde, hasta))
     if tipo in {"compras", "reporte"}:
-        datos["purchases"] = json_safe(legacy.fetch_purchase_summary(desde, hasta))
+        datos["purchases"] = json_safe(reportes.fetch_purchase_summary(desde, hasta))
     if tipo in {"inventario", "reporte"}:
-        datos["inventory"] = json_safe(legacy.fetch_inventory_summary(desde, hasta))
+        datos["inventory"] = json_safe(reportes.fetch_inventory_summary(desde, hasta))
     if tipo in {"corte", "reporte"}:
-        datos["cash"] = json_safe(legacy.fetch_cash_summary(desde, hasta))
+        datos["cash"] = json_safe(reportes.fetch_cash_summary(desde, hasta))
     if tipo == "reporte":
         inicio = date.fromisoformat(desde)
         fin = date.fromisoformat(hasta)
-        anterior_inicio, anterior_fin = legacy.previous_period_range(inicio, fin)
+        anterior_inicio, anterior_fin = fechas.previous_period_range(inicio, fin)
         datos["cash_prev"] = json_safe(
-            legacy.fetch_cash_summary(anterior_inicio.isoformat(), anterior_fin.isoformat())
+            reportes.fetch_cash_summary(anterior_inicio.isoformat(), anterior_fin.isoformat())
         )
     if tipo in {"ventas", "compras"}:
-        historial = (
-            legacy.fetch_sales_history(desde, hasta)
+        registros = (
+            historial.fetch_sales_history(desde, hasta)
             if tipo == "ventas"
-            else legacy.fetch_purchase_history(desde, hasta)
+            else historial.fetch_purchase_history(desde, hasta)
         )
-        datos["historial_cols"], datos["historial_rows"] = historial
+        datos["historial_cols"], datos["historial_rows"] = registros
     if tipo == "corte":
-        cols, rows = legacy.db_fetchall(HISTORIAL_CORTE_SQL, (desde, hasta))
+        cols, rows = db.fetchall(HISTORIAL_CORTE_SQL, (desde, hasta))
         datos["historial_cols"], datos["historial_rows"] = cols, rows
     return datos
 
@@ -427,7 +486,10 @@ def _workbook_bytes(wb: Workbook) -> bytes:
         wb.save(buffer)
         return buffer.getvalue()
     except (PermissionError, OSError):
-        ruta = Path(tempfile.gettempdir()) / f"exporte_{date.today():%d-%m-%Y}_{datetime.now():%H%M%S}.xlsx"
+        ruta = (
+            Path(tempfile.gettempdir())
+            / f"exporte_{date.today():%d-%m-%Y}_{datetime.now():%H%M%S}.xlsx"
+        )
         try:
             wb.save(ruta)
             return ruta.read_bytes()
@@ -437,18 +499,14 @@ def _workbook_bytes(wb: Workbook) -> bytes:
 
 # ───────────────────────────── PDF con reportlab ─────────────────────────────
 
+
 def _sin_emoji(texto: Any) -> str:
     """Helvetica no tiene glifos emoji: se descartan antes de dibujar."""
     return _EMOJI_RE.sub("", str(texto or "")).strip()
 
 
 def _escape_xml(texto: Any) -> str:
-    return (
-        str(texto or "")
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+    return str(texto or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _logo_reader(imagen: bytes | None = None) -> ImageReader | None:
@@ -470,10 +528,10 @@ def _logo_reader(imagen: bytes | None = None) -> ImageReader | None:
             try:
                 from PIL import Image as PilImage  # dependencia de reportlab
 
-                with PilImage.open(ruta) as imagen:
-                    imagen = imagen.convert("RGB")
+                with PilImage.open(ruta) as original:
+                    rgb = original.convert("RGB")
                     buffer = io.BytesIO()
-                    imagen.save(buffer, format="PNG")
+                    rgb.save(buffer, format="PNG")
                 buffer.seek(0)
                 return ImageReader(buffer)
             except Exception:  # noqa: BLE001 - logo inválido, se omite
@@ -505,7 +563,9 @@ def _columnas_especiales(headers: Sequence[str]) -> tuple[set[int], set[int]]:
     dinero, fechas = set[int](), set[int]()
     for numero, cabecera in enumerate(headers, start=1):
         clave = str(cabecera).strip().lower()
-        if any(palabra in clave for palabra in MONEY_KEYWORDS):
+        if clave not in {"método de pago", "metodo de pago", "método pago"} and any(
+            palabra in clave for palabra in MONEY_KEYWORDS
+        ):
             dinero.add(numero)
         if clave in ("dia", "día") or any(palabra in clave for palabra in DATE_KEYWORDS):
             fechas.add(numero)
@@ -516,45 +576,91 @@ def _estilos_pdf() -> dict[str, ParagraphStyle]:
     normal = getSampleStyleSheet()["Normal"]
     return {
         "titulo": ParagraphStyle(
-            "pdftitulo", parent=normal, fontName="Helvetica-Bold", fontSize=15,
-            leading=18, textColor=colors.HexColor("#1A1A2E"), spaceAfter=2,
+            "pdftitulo",
+            parent=normal,
+            fontName="Helvetica-Bold",
+            fontSize=15,
+            leading=18,
+            textColor=colors.HexColor("#1A1A2E"),
+            spaceAfter=2,
         ),
         "subtitulo": ParagraphStyle(
-            "pdfsubtitulo", parent=normal, fontName="Helvetica", fontSize=9,
-            leading=12, textColor=colors.HexColor("#5A6774"),
+            "pdfsubtitulo",
+            parent=normal,
+            fontName="Helvetica",
+            fontSize=9,
+            leading=12,
+            textColor=colors.HexColor("#5A6774"),
         ),
         "seccion": ParagraphStyle(
-            "pdfseccion", parent=normal, fontName="Helvetica-Bold", fontSize=11,
-            leading=14, textColor=colors.HexColor("#1A1A2E"), spaceBefore=8, spaceAfter=4,
+            "pdfseccion",
+            parent=normal,
+            fontName="Helvetica-Bold",
+            fontSize=11,
+            leading=14,
+            textColor=colors.HexColor("#1A1A2E"),
+            spaceBefore=8,
+            spaceAfter=4,
         ),
         "bloque": ParagraphStyle(
-            "pdfbloque", parent=normal, fontName="Helvetica-Bold", fontSize=9,
-            leading=11, textColor=colors.white,
+            "pdfbloque",
+            parent=normal,
+            fontName="Helvetica-Bold",
+            fontSize=9,
+            leading=11,
+            textColor=colors.white,
         ),
         "lbl": ParagraphStyle(
-            "pdflbl", parent=normal, fontName="Helvetica-Bold", fontSize=8.5, leading=11,
+            "pdflbl",
+            parent=normal,
+            fontName="Helvetica-Bold",
+            fontSize=8.5,
+            leading=11,
         ),
         "val": ParagraphStyle(
-            "pdfval", parent=normal, fontName="Helvetica", fontSize=8.5, leading=11,
+            "pdfval",
+            parent=normal,
+            fontName="Helvetica",
+            fontSize=8.5,
+            leading=11,
         ),
         "hdr": ParagraphStyle(
-            "pdfhdr", parent=normal, fontName="Helvetica-Bold", fontSize=7.5,
-            leading=9, textColor=colors.white, alignment=TA_CENTER,
+            "pdfhdr",
+            parent=normal,
+            fontName="Helvetica-Bold",
+            fontSize=7.5,
+            leading=9,
+            textColor=colors.white,
+            alignment=TA_CENTER,
         ),
         "celda": ParagraphStyle(
-            "pdfcelda", parent=normal, fontName="Helvetica", fontSize=7.5, leading=9,
+            "pdfcelda",
+            parent=normal,
+            fontName="Helvetica",
+            fontSize=7.5,
+            leading=9,
         ),
         "total": ParagraphStyle(
-            "pdftotal", parent=normal, fontName="Helvetica-Bold", fontSize=7.5, leading=9,
+            "pdftotal",
+            parent=normal,
+            fontName="Helvetica-Bold",
+            fontSize=7.5,
+            leading=9,
         ),
         "nota": ParagraphStyle(
-            "pdfnota", parent=normal, fontName="Helvetica-Oblique", fontSize=9,
-            leading=12, textColor=colors.HexColor("#7A8794"),
+            "pdfnota",
+            parent=normal,
+            fontName="Helvetica-Oblique",
+            fontSize=9,
+            leading=12,
+            textColor=colors.HexColor("#7A8794"),
         ),
     }
 
 
-def _dibujar_cabecera(canvas: Any, doc: Any, logo: ImageReader | None, fecha: str, nombre: str) -> None:
+def _dibujar_cabecera(
+    canvas: Any, doc: Any, logo: ImageReader | None, fecha: str, nombre: str
+) -> None:
     """Banda oscura con logo, nombre de la tienda y fecha de generación."""
     ancho, alto = letter
     canvas.saveState()
@@ -570,12 +676,16 @@ def _dibujar_cabecera(canvas: Any, doc: Any, logo: ImageReader | None, fecha: st
             altura = min(20 * mm, 34 * mm * alto_img / ancho_img)
             ancho_dibujo = ancho_img * altura / alto_img
             canvas.drawImage(
-                logo, x, alto - 15 * mm - altura / 2,
-                width=ancho_dibujo, height=altura, mask="auto",
+                logo,
+                x,
+                alto - 15 * mm - altura / 2,
+                width=ancho_dibujo,
+                height=altura,
+                mask="auto",
             )
             x += ancho_dibujo + 6 * mm
-        except Exception:  # noqa: BLE001 - un logo inválido no debe romper el PDF
-            pass
+        except Exception:
+            logger.exception("No se pudo dibujar el logo en el PDF")
 
     canvas.setFillColor(colors.white)
     ancho_nombre = stringWidth(nombre, "Helvetica-Bold", 12)
@@ -601,7 +711,9 @@ def _dibujar_pie(canvas: Any, doc: Any, titulo: str, fecha: str) -> None:
     canvas.restoreState()
 
 
-def _anchos(headers: Sequence[str], filas: Sequence[Sequence[Any]], disponible: float) -> list[float]:
+def _anchos(
+    headers: Sequence[str], filas: Sequence[Sequence[Any]], disponible: float
+) -> list[float]:
     """Anchos proporcionales al contenido, con tope para no desbordar la hoja."""
     total_columnas = max(len(headers), 1)
     largos: list[int] = []
@@ -627,25 +739,31 @@ def _tabla_resumen_pdf(
     for nombre, filas in bloques:
         datos = [[Paragraph(_escape_xml(_sin_emoji(nombre)), estilos["bloque"]), ""]]
         for etiqueta, valor, es_dinero in filas:
-            datos.append([
-                Paragraph(_escape_xml(_sin_emoji(etiqueta)), estilos["lbl"]),
-                Paragraph(
-                    _escape_xml(_texto_celda(valor, False, es_dinero)),
-                    estilos["val"],
-                ),
-            ])
+            datos.append(
+                [
+                    Paragraph(_escape_xml(_sin_emoji(etiqueta)), estilos["lbl"]),
+                    Paragraph(
+                        _escape_xml(_texto_celda(valor, False, es_dinero)),
+                        estilos["val"],
+                    ),
+                ]
+            )
         tabla = PdfTable(datos, colWidths=[100 * mm, 60 * mm], hAlign="LEFT")
-        tabla.setStyle(PdfTableStyle([
-            ("SPAN", (0, 0), (1, 0)),
-            ("BACKGROUND", (0, 0), (1, 0), colors.HexColor("#1A73E8")),
-            ("TEXTCOLOR", (0, 0), (1, 0), colors.white),
-            ("ROWBACKGROUNDS", (0, 1), (0, -1), [colors.HexColor("#F2F2F2"), colors.white]),
-            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#C9D3E0")),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 3),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-        ]))
+        tabla.setStyle(
+            PdfTableStyle(
+                [
+                    ("SPAN", (0, 0), (1, 0)),
+                    ("BACKGROUND", (0, 0), (1, 0), colors.HexColor("#1A73E8")),
+                    ("TEXTCOLOR", (0, 0), (1, 0), colors.white),
+                    ("ROWBACKGROUNDS", (0, 1), (0, -1), [colors.HexColor("#F2F2F2"), colors.white]),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#C9D3E0")),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
         elementos += [tabla, Spacer(1, 5)]
     return elementos
 
@@ -680,7 +798,8 @@ def _tabla_detalle_pdf(
         for indice in range(2, len(headers) + 1):
             fila_total.append(
                 Paragraph(_escape_xml(_dinero(sumas[indice])), estilos["total"])
-                if indice in sumas else ""
+                if indice in sumas
+                else ""
             )
         datos.append(fila_total)
 
@@ -737,7 +856,7 @@ def _pdf_bytes(tipo: str, datos: dict[str, Any], desde: str, hasta: str) -> byte
     historia.append(Paragraph("Detalle", estilos["seccion"]))
     con_detalle = False
     for nombre, columnas, filas, totales in _tablas(tipo, datos):
-        headers = _limpiar_headers(legacy.pretty_cols(list(columnas)))
+        headers = _limpiar_headers(formatos.pretty_cols(list(columnas)))
         limpias = _filas(filas, len(headers))
         if not headers or not limpias:
             continue
@@ -766,17 +885,27 @@ def _respuesta(contenido: bytes, nombre: str, media_type: str) -> StreamingRespo
 
 @router.get("/{tipo}")
 def exportar(
-    tipo: str = PathParam(pattern="^(ventas|compras|inventario|reporte|corte)$"),
-    desde: str = Query("2020-01-01"),
-    hasta: str = Query("2030-12-31"),
-    formato: str = Query("xlsx", pattern="^(xlsx|pdf)$"),
-    _user: dict[str, Any] = Depends(require_permission("puede_exportar_reportes")),
+    tipo: Annotated[str, PathParam(pattern="^(ventas|compras|inventario|reporte|corte)$")],
+    _user: Annotated[dict[str, Any], Depends(require_permission("puede_exportar_reportes"))],
+    desde: Annotated[str, Query()] = "2020-01-01",
+    hasta: Annotated[str, Query()] = "2030-12-31",
+    formato: Annotated[str, Query(pattern="^(xlsx|pdf)$")] = "xlsx",
 ) -> StreamingResponse:
     """Descarga un Excel o un PDF real del tipo indicado.
 
     Requiere ``puede_exportar_reportes`` (DUENO siempre permitido) tanto para
     XLSX como para PDF: ``formato`` solo cambia el tipo de respuesta.
     """
+    # Exportar no da acceso a datos de otra sección.
+    if tipo in {"corte", "reporte"}:
+        require_admin(_user)
+    else:
+        permiso = {
+            "ventas": "puede_ver_ventas",
+            "compras": "puede_crear_compras",
+            "inventario": "puede_ver_stock",
+        }[tipo]
+        require_permission(permiso)(_user)
     inicio, fin = _rango(desde, hasta)
     datos = _recoger_datos(tipo, inicio, fin)
     fecha = date.today().strftime("%d-%m-%Y")
@@ -790,7 +919,7 @@ def exportar(
             media_type = "application/pdf"
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001 - se reporta como 500, nunca 501
+    except Exception as exc:
         logger.exception("No se pudo generar la exportación %s en formato %s", tipo, formato)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

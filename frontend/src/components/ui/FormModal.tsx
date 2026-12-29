@@ -129,7 +129,7 @@ export function FormModal({
     for (const campo of campos) {
       if (campo.tipo === 'checkbox' || campo.readOnly) continue
       const valor = valores[campo.nombre]
-      const texto = textoValor(valor).trim()
+      const texto = campo.tipo === 'password' ? textoValor(valor) : textoValor(valor).trim()
       if (campo.requerido) {
         if (!texto) {
           encontrados[campo.nombre] = campo.tipo === 'select' ? 'Selecciona una opción.' : 'Este campo es obligatorio.'
@@ -159,7 +159,7 @@ export function FormModal({
         payload[campo.nombre] = Boolean(valor)
         continue
       }
-      const texto = textoValor(valor).trim()
+      const texto = campo.tipo === 'password' ? textoValor(valor) : textoValor(valor).trim()
       if (!texto) {
         if (campo.requerido) payload[campo.nombre] = ''
         continue

@@ -1,30 +1,27 @@
 """Arranque de Docker y configuración inicial de la edición instalada."""
+
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor
 import ctypes
-import logging
 import os
-from pathlib import Path
 import secrets
 import shutil
 import subprocess
 import time
-import tkinter as tk
-from tkinter import messagebox, ttk
+from pathlib import Path
 
 from dotenv import load_dotenv
 
 LOCAL = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
 DATA = LOCAL / "MiniSuper" / "Datos"
 CONFIG = DATA / ".env"
-READY = DATA / "configurado"
+# Una actualización del esquema debe pasar por el asistente una vez.
+READY = DATA / "configurado-0005"
 PROJECT = "minisuper-instalado"
 CONTAINER = "minisuper_sqlserver"
 DATABASE = "Gestion_completa_2"
 PORT = "14339"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-LOG = logging.getLogger(__name__)
 
 
 def docker_cli() -> str:
@@ -41,8 +38,13 @@ def docker_cli() -> str:
 
 def docker(args: list[str], timeout: int) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [docker_cli(), *args], capture_output=True, text=True, errors="replace",
-        timeout=timeout, creationflags=NO_WINDOW,
+        [docker_cli(), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=timeout,
+        creationflags=NO_WINDOW,
     )
 
 
@@ -64,14 +66,18 @@ def iniciar_docker() -> None:
         ruta_cli = Path(docker_cli()).resolve()
         ejecutable = ruta_cli.parent.parent.parent / "Docker Desktop.exe"
         if not ejecutable.is_file():
-            raise RuntimeError("Abre Docker Desktop y comprueba que esté instalado el motor Linux con WSL 2.")
+            raise RuntimeError(
+                "Abre Docker Desktop y comprueba que esté instalado el motor Linux con WSL 2."
+            )
         subprocess.Popen([str(ejecutable)])
     limite = time.monotonic() + 180
     while time.monotonic() < limite:
         if motor_listo():
             return
         time.sleep(2)
-    raise RuntimeError("Docker no tiene activo el motor Linux. Abre Docker Desktop y completa su inicio.")
+    raise RuntimeError(
+        "Docker no tiene activo el motor Linux. Abre Docker Desktop y completa su inicio."
+    )
 
 
 def cargar_configuracion() -> None:
@@ -110,23 +116,43 @@ def crear_configuracion() -> None:
 
 
 def preparar_base(archivo_compose: Path, avance) -> bool:
-    from scripts import crear_dueno, migrar
+    from scripts import migrar
 
     avance("Preparando la configuración local…")
     crear_configuracion()
     avance("Iniciando Docker Desktop. Si es la primera vez, revisa su ventana…")
     iniciar_docker()
+    contenedor = os.environ["DB_DOCKER_CONTAINER"]
+    if contenedor != CONTAINER:
+        # Una conexión externa ya configurada no pertenece al proyecto Compose del instalador.
+        from backend import db
+
+        avance("Comprobando la conexión de la tienda…")
+        if docker(["start", contenedor], 60).returncode:
+            raise RuntimeError("No se pudo iniciar el contenedor configurado para la tienda.")
+        db.wait_for_db(40, 3)
+        return _comprobar_tienda(os.environ["DB_NAME"])
     base = ["compose", "--project-name", PROJECT, "-f", str(archivo_compose)]
     avance("Descargando o iniciando SQL Server. Esto puede tardar varios minutos…")
     if docker([*base, "up", "-d", "--wait", "sqlserver"], 1800).returncode:
-        raise RuntimeError(f"SQL Server no inició. Comprueba Docker Desktop y que el puerto {PORT} esté libre.")
+        raise RuntimeError(
+            f"SQL Server no inició. Comprueba Docker Desktop y que el puerto {PORT} esté libre."
+        )
     avance("Creando el esquema de la tienda…")
     if docker([*base, "run", "--rm", "sql-init"], 300).returncode:
-        raise RuntimeError("No se pudo crear el esquema. Consulta el registro del contenedor en Docker Desktop.")
+        raise RuntimeError(
+            "No se pudo crear el esquema. Consulta el registro del contenedor en Docker Desktop."
+        )
     avance("Aplicando las migraciones…")
     if migrar.aplicar(DATABASE):
         raise RuntimeError("No se pudieron aplicar las migraciones.")
-    cn = crear_dueno._conectar(DATABASE)
+    return _comprobar_tienda(DATABASE)
+
+
+def _comprobar_tienda(nombre_bd: str) -> bool:
+    from scripts import crear_dueno
+
+    cn = crear_dueno._conectar(nombre_bd)
     try:
         cur = cn.cursor()
         crear_dueno._validar_esquema(cur)
@@ -136,108 +162,9 @@ def preparar_base(archivo_compose: Path, avance) -> bool:
 
 
 def configurar_con_ventana(archivo_compose: Path) -> bool:
-    from scripts import crear_dueno
+    from desktop.asistente import Asistente
 
-    ui = tk.Tk()
-    ui.title("Mini Super · Configuración")
-    ui.resizable(False, False)
-    panel = ttk.Frame(ui, padding=22)
-    panel.pack(fill="both", expand=True)
-    ttk.Label(panel, text="Preparar Mini Super", font=("Segoe UI", 17, "bold")).pack(anchor="w")
-    aviso = tk.StringVar(value="Preparando…")
-    ttk.Label(panel, textvariable=aviso, wraplength=470, width=66).pack(anchor="w", pady=(10, 8))
-    barra = ttk.Progressbar(panel, length=460, mode="indeterminate")
-    barra.pack(fill="x", pady=(0, 10))
-    campos = ttk.Frame(panel)
-    acciones = ttk.Frame(panel)
-    acciones.pack(side="bottom", anchor="e")
-    continuar = ttk.Button(acciones, text="Reintentar")
-    continuar.pack(side="right")
-    entradas = {}
-    for fila, (nombre, etiqueta) in enumerate((
-        ("usuario", "Usuario"), ("nombre", "Nombre visible"),
-        ("password", "Contraseña"), ("confirmacion", "Repite la contraseña"),
-    )):
-        ttk.Label(campos, text=etiqueta).grid(row=fila, column=0, sticky="w", padx=(0, 12), pady=4)
-        entrada = ttk.Entry(campos, width=31, show="*" if fila >= 2 else "")
-        entrada.grid(row=fila, column=1, sticky="w", pady=4)
-        entradas[nombre] = entrada
-    listo = False
-    futuro: Future | None = None
-    progreso = "Preparando…"
-
-    def avance(texto: str) -> None:
-        nonlocal progreso
-        progreso = texto
-
-    def terminar() -> None:
-        nonlocal listo
-        READY.touch()
-        listo = True
-        ui.destroy()
-
-    def guardar_dueno() -> None:
-        datos = {nombre: entrada.get() for nombre, entrada in entradas.items()}
-        if datos["password"] != datos["confirmacion"]:
-            messagebox.showwarning("Mini Super", "Las contraseñas no coinciden.", parent=ui)
-            return
-        try:
-            crear_dueno.registrar_dueno(
-                DATABASE, datos["usuario"].strip(), datos["nombre"].strip(), datos["password"],
-            )
-            terminar()
-        except SystemExit as exc:
-            messagebox.showwarning("Mini Super", str(exc), parent=ui)
-        except Exception:
-            LOG.exception("No se pudo registrar el primer dueño")
-            messagebox.showerror("Mini Super", "No se pudo guardar el dueño. Revisa SQL Server e inténtalo de nuevo.", parent=ui)
-
-    def revisar() -> None:
-        aviso.set(progreso)
-        if futuro is None or not futuro.done():
-            ui.after(150, revisar)
-            return
-        barra.stop()
-        try:
-            existente = futuro.result()
-            if existente:
-                terminar()
-                return
-        except RuntimeError as exc:
-            LOG.error("Falló la configuración: %s", exc)
-            aviso.set(str(exc))
-            continuar.state(["!disabled"])
-            return
-        except (Exception, SystemExit):
-            LOG.exception("Falló la configuración")
-            aviso.set("No se pudo preparar la base. Revisa mini_super_launcher.log en %TEMP% y vuelve a intentar.")
-            continuar.state(["!disabled"])
-            return
-        aviso.set("Crea la cuenta del dueño. La contraseña debe tener al menos 10 caracteres.")
-        campos.pack(anchor="w", pady=(0, 12))
-        entradas["usuario"].focus()
-        continuar.configure(text="Guardar y abrir Mini Super", command=guardar_dueno)
-        continuar.state(["!disabled"])
-
-    def iniciar() -> None:
-        nonlocal futuro
-        continuar.state(["disabled"])
-        barra.start(12)
-        futuro = trabajador.submit(preparar_base, archivo_compose, avance)
-        ui.after(150, revisar)
-
-    def cerrar() -> None:
-        if futuro and not futuro.done():
-            messagebox.showinfo("Mini Super", "Espera a que termine el paso actual para cerrar.", parent=ui)
-        else:
-            ui.destroy()
-
-    with ThreadPoolExecutor(max_workers=1) as trabajador:
-        continuar.configure(command=iniciar)
-        ui.protocol("WM_DELETE_WINDOW", cerrar)
-        iniciar()
-        ui.mainloop()
-    return listo
+    return Asistente(archivo_compose).ejecutar()
 
 
 def instancia_unica():

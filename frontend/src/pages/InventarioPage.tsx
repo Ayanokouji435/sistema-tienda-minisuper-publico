@@ -15,12 +15,14 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import client, { errorMessage } from '../api/client'
+import { useAuth } from '../auth/AuthContext'
+import { tienePermiso } from '../components/layout/AppShell'
 import { useApi } from '../api/useApi'
 import { DataTable } from '../components/ui/DataTable'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
-import type { CellValue, TableData } from '../types'
-import { descargarCsv, numero } from '../utils/csv'
+import type { AuthUser, CellValue, TableData } from '../types'
+import { descargarBlob, descargarCsv, numero } from '../utils/csv'
 
 type Tab = 'productos' | 'movimientos' | 'ajustes' | 'consulta'
 
@@ -110,15 +112,6 @@ function fechaISO(fecha: Date): string {
   const mes = String(fecha.getMonth() + 1).padStart(2, '0')
   const dia = String(fecha.getDate()).padStart(2, '0')
   return `${anio}-${mes}-${dia}`
-}
-
-function descargarBlob(blob: Blob, nombre: string): void {
-  const url = URL.createObjectURL(blob)
-  const enlace = document.createElement('a')
-  enlace.href = url
-  enlace.download = nombre
-  enlace.click()
-  URL.revokeObjectURL(url)
 }
 
 const TAB_VALIDAS: Tab[] = ['productos', 'movimientos', 'ajustes', 'consulta']
@@ -280,7 +273,15 @@ function TablaStock({ data }: { data: TableData }) {
   )
 }
 
+export function puedeAbrirInventario(user: AuthUser | null, valor: string | null) {
+  const tab = tabDesdeUrl(valor)
+  if (tab === 'movimientos') return user?.rol === 'DUENO'
+  if (tab === 'ajustes') return tienePermiso(user, 'puede_ajustar_inventario') || tienePermiso(user, 'puede_editar_inventario')
+  return tienePermiso(user, tab === 'consulta' ? 'puede_ver_productos' : 'puede_ver_stock')
+}
+
 export function InventarioPage() {
+  const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [tab, setTab] = useState<Tab>(() => tabDesdeUrl(searchParams.get('tab')))
   const stockInicial = stockDesdeUrl(searchParams.get('stock'))
@@ -544,18 +545,22 @@ export function InventarioPage() {
         subtitulo="Consulta existencias, movimientos y ajustes"
         acciones={
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="btn btn-primary whitespace-nowrap" onClick={abrirModal}>
-              <Plus className="h-4 w-4" /> Nuevo ajuste
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost whitespace-nowrap"
-              disabled={exportando}
-              onClick={() => void exportarExcel()}
-            >
-              <FileSpreadsheet className="h-4 w-4" />{' '}
-              {exportando ? 'Exportando…' : 'Exportar Excel'}
-            </button>
+            {puedeAbrirInventario(user, 'ajustes') && (
+              <button type="button" className="btn btn-primary whitespace-nowrap" onClick={abrirModal}>
+                <Plus className="h-4 w-4" /> Nuevo ajuste
+              </button>
+            )}
+            {tienePermiso(user, 'puede_ver_stock') && (
+              <button
+                type="button"
+                className="btn btn-ghost whitespace-nowrap"
+                disabled={exportando}
+                onClick={() => void exportarExcel()}
+              >
+                <FileSpreadsheet className="h-4 w-4" />{' '}
+                {exportando ? 'Exportando…' : 'Exportar Excel'}
+              </button>
+            )}
             {data && (
               <button
                 type="button"
@@ -569,7 +574,7 @@ export function InventarioPage() {
         }
       >
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 pt-3 sm:px-5">
-          {TABS.map(({ clave, texto, icono: Icono }) => (
+          {TABS.filter(({ clave }) => puedeAbrirInventario(user, clave)).map(({ clave, texto, icono: Icono }) => (
             <button
               key={clave}
               type="button"

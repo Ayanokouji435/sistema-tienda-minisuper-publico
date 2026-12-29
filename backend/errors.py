@@ -4,6 +4,7 @@ Las excepciones de pyodbc incluyen nombres de servidor, usuario, consultas y
 rutas internas. El cliente solo recibe categorias de negocio conocidas; el
 detalle completo queda en el log del servidor.
 """
+
 from __future__ import annotations
 
 

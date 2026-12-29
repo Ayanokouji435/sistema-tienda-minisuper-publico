@@ -1,9 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import client from '../api/client'
+import { useConexion } from '../api/conexion'
 import { inactividadExpirada, limpiarActividad, marcarActividad } from './actividad'
 import type { AuthUser } from '../types'
 
 interface AuthContextValue {
+  bdConectada: boolean | null
   user: AuthUser | null
   loading: boolean
   login: (usuario: string, password: string) => Promise<void>
@@ -13,10 +15,13 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const bdConectada = useConexion()
+  const sinConexion = bdConectada === false
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    if (sinConexion || !loading) return
     let activo = true
     // La cookie de sesion es HttpOnly: el navegador no puede leerla, asi que
     // se pregunta al servidor por la sesion vigente al arrancar la app.
@@ -34,7 +39,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         marcarActividad()
         setUser(response.data)
       })
-      .catch(() => {
+      .catch((error) => {
+        if (error.response?.status === 503) {
+          // La sesión sigue vigente. Consultarla cuando vuelva SQL Server.
+          activo = false
+          return
+        }
         if (activo) setUser(null)
       })
       .finally(() => {
@@ -43,10 +53,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       activo = false
     }
-  }, [])
+  }, [loading, sinConexion])
 
   const value = useMemo<AuthContextValue>(
     () => ({
+      bdConectada,
       user,
       loading,
       login: async (usuario, password) => {
@@ -65,7 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(null)
       },
     }),
-    [user, loading],
+    [user, loading, bdConectada],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Printer } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { Printer, Receipt } from 'lucide-react'
 import client from '../api/client'
 import { useApi } from '../api/useApi'
 import { ErrorState, LoadingState } from './ui/Status'
@@ -141,18 +141,27 @@ interface ReceiptPrintProps {
   idVenta: number
 }
 
+export function TicketHistorial({ idVenta }: ReceiptPrintProps) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <div className="space-y-3 border-t border-slate-100 p-4">
+      <button type="button" className="btn btn-ghost" aria-expanded={visible} onClick={() => setVisible(!visible)}>
+        <Receipt className="h-4 w-4" />
+        {visible ? 'Ocultar ticket' : 'Ver e imprimir ticket'}
+      </button>
+      {visible && <ReceiptPrint idVenta={idVenta} />}
+    </div>
+  )
+}
+
 /** Ticket térmico de una venta: se obtiene del backend y se muestra listo para imprimir. */
 export function ReceiptPrint({ idVenta }: ReceiptPrintProps) {
   const url = Number.isFinite(idVenta) && idVenta > 0 ? `/api/ventas/${idVenta}/ticket` : null
   const { data, error, loading, reload } = useApi<{ html: string }>(url)
   const [imprimiendo, setImprimiendo] = useState(false)
   const [aviso, setAviso] = useState('')
-  const contenidoRef = useRef<HTMLDivElement>(null)
+  const visor = useRef<HTMLIFrameElement>(null)
   const htmlTicket = useMemo(() => (data?.html ? sanitizarHtmlTicket(data.html) : ''), [data?.html])
-
-  useEffect(() => {
-    if (contenidoRef.current) instalarFallbackLogo(contenidoRef.current)
-  }, [htmlTicket])
 
   if (!url) return null
   if (loading) return <LoadingState mensaje="Generando ticket…" />
@@ -174,31 +183,40 @@ export function ReceiptPrint({ idVenta }: ReceiptPrintProps) {
     } finally {
       setImprimiendo(false)
     }
-    // Fallback: mismo comportamiento de siempre sobre la página actual.
-    document.body.classList.add('imprimiendo-ticket')
-    const limpiar = () => document.body.classList.remove('imprimiendo-ticket')
-    window.addEventListener('afterprint', limpiar, { once: true })
-    window.print()
-    window.setTimeout(limpiar, 1500)
+    visor.current?.contentWindow?.print()
   }
 
   return (
     <section
       role="region"
       aria-label="Ticket de venta"
-      className="receipt-print card overflow-hidden p-4"
+      className="card mx-auto max-w-sm overflow-hidden p-4"
     >
-      <div className="receipt-print__acciones no-print mb-3">
+      <div className="mb-3 flex justify-end">
         <button type="button" className="btn btn-primary" disabled={imprimiendo} onClick={imprimir}>
           <Printer className="h-4 w-4" aria-hidden="true" />
           {imprimiendo ? 'Imprimiendo…' : 'Imprimir ticket'}
         </button>
       </div>
       {aviso && <p className="no-print mb-3 text-xs text-slate-500">{aviso}</p>}
-      <div
-        ref={contenidoRef}
-        className="receipt-print__contenido"
-        dangerouslySetInnerHTML={{ __html: htmlTicket }}
+      <iframe
+        ref={visor}
+        title={`Ticket de venta #${idVenta}`}
+        className="block w-full rounded-lg bg-white"
+        sandbox="allow-same-origin allow-modals"
+        srcDoc={`<!doctype html><html><head><meta charset="utf-8"></head><body>${htmlTicket}
+          <style>@media screen {
+            html {width:100%} body {width:100%; max-width:320px; padding:12px; line-height:1.35}
+            body,.item-name,.meta td,.item-row td,.section,.badge,.thanks,.foot {font-size:12px; line-height:1.4}
+            .store,.total {font-size:15px} .meta .label {width:32%} .meta .value {width:68%}
+          }</style></body></html>`}
+        onLoad={(e) => {
+          const frame = e.currentTarget
+          const doc = frame.contentDocument
+          if (!doc) return
+          instalarFallbackLogo(doc)
+          frame.style.height = `${Math.ceil(doc.body.getBoundingClientRect().height) + 4}px`
+        }}
       />
     </section>
   )

@@ -1,10 +1,9 @@
 """Subida de facturas PDF de compras.
 
-El legado guardaba la RUTA ABSOLUTA del PDF en el campo «N° Factura»
-(poe_final_2.2.py:4979-5000: QFileDialog -> ``os.path.abspath(pdf_path)``).
 El navegador no expone rutas locales: el archivo se sube al servidor y se
 devuelve su ruta absoluta real para guardarla en el campo del SP de compras.
 """
+
 from __future__ import annotations
 
 import logging
@@ -15,7 +14,7 @@ import threading
 import unicodedata
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
@@ -23,8 +22,6 @@ from ..auth import require_permission
 
 logger = logging.getLogger(__name__)
 
-# En el ejecutable (PyInstaller) los datos se escriben bajo _MEIPASS, igual que
-# en backend/legacy.py; en desarrollo la raíz es el padre de backend/.
 RAIZ_PROYECTO = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
 _VARIABLE_ENTORNO = "FACTURAS_COMPRAS_DIR"
 _VALOR_ENTORNO_AL_IMPORTAR = os.getenv(_VARIABLE_ENTORNO, "").strip()
@@ -43,7 +40,7 @@ _LOCK_FACTURAS = threading.Lock()
 
 PERMISO_COMPRAS = "puede_crear_compras"
 MAX_BYTES_PDF = 10 * 1024 * 1024
-# dbo.compra.numero_factura se amplió a NVARCHAR(500) en 0004; la ruta
+# dbo.compra.numero_factura admite NVARCHAR(500); la ruta
 # absoluta del PDF debe caber en ese campo.
 MAX_LONGITUD_RUTA_FACTURA = 500
 
@@ -53,7 +50,9 @@ def _ruta_factura_valida(destino: Path) -> bool:
 
 
 try:
-    MAX_BYTES_DIRECTORIO = max(MAX_BYTES_PDF, int(os.getenv("FACTURAS_COMPRAS_MAX_BYTES", str(2 * 1024**3))))
+    MAX_BYTES_DIRECTORIO = max(
+        MAX_BYTES_PDF, int(os.getenv("FACTURAS_COMPRAS_MAX_BYTES", str(2 * 1024**3)))
+    )
 except ValueError:
     MAX_BYTES_DIRECTORIO = 2 * 1024**3
 
@@ -127,7 +126,9 @@ def _guardar_pdf(pdf: UploadFile, directorio: Path, nombre: str) -> Path:
         )
     if ruta_absoluta.parent != directorio.resolve():
         pdf.file.close()
-        raise HTTPException(status_code=400, detail="Ruta de destino fuera del directorio de facturas.")
+        raise HTTPException(
+            status_code=400, detail="Ruta de destino fuera del directorio de facturas."
+        )
 
     creado = False
     total = 0
@@ -171,9 +172,10 @@ def _guardar_pdf(pdf: UploadFile, directorio: Path, nombre: str) -> Path:
         pdf.file.close()
     return ruta_absoluta
 
+
 @router.get("/factura-pdf/directorio")
 def directorio_facturas(
-    _user: dict[str, Any] = Depends(require_permission(PERMISO_COMPRAS)),
+    _user: Annotated[dict[str, Any], Depends(require_permission(PERMISO_COMPRAS))],
 ) -> dict[str, Any]:
     """Directorio donde se guardan los PDF de facturas de compras."""
     return {"directorio": str(_directorio_activo())}
@@ -181,9 +183,9 @@ def directorio_facturas(
 
 @router.post("/factura-pdf")
 def subir_factura_pdf(
-    archivo: UploadFile | None = File(None, description="PDF de la factura de compra"),
-    file: UploadFile | None = File(None, description="Alias de 'archivo'"),
-    _user: dict[str, Any] = Depends(require_permission(PERMISO_COMPRAS)),
+    _user: Annotated[dict[str, Any], Depends(require_permission(PERMISO_COMPRAS))],
+    archivo: Annotated[UploadFile | None, File(description="PDF de la factura de compra")] = None,
+    file: Annotated[UploadFile | None, File(description="Alias de 'archivo'")] = None,
 ) -> dict[str, Any]:
     """Guarda el PDF y devuelve la ruta absoluta que el legado ponía en el campo."""
     pdf = archivo or file
@@ -200,7 +202,9 @@ def subir_factura_pdf(
         pdf.file.seek(0)
     except OSError as exc:
         pdf.file.close()
-        raise HTTPException(status_code=400, detail="No se pudo leer el archivo de la factura.") from exc
+        raise HTTPException(
+            status_code=400, detail="No se pudo leer el archivo de la factura."
+        ) from exc
     if not cabecera.lstrip().startswith(b"%PDF-"):
         pdf.file.close()
         raise HTTPException(status_code=400, detail="El archivo no tiene cabecera de PDF.")

@@ -1,4 +1,4 @@
-# Sistema Tienda MiniSuper
+# Sistema Tienda MiniSuper 1.0.2
 
 Punto de venta, compras, inventario, caja, reportes y respaldos para una tienda
 pequeña. Backend **FastAPI + SQL Server**; interfaz **React 18 + TypeScript +
@@ -10,13 +10,17 @@ La aplicación abre siempre en **pantalla completa**.
 
 1. Descarga [MiniSuper-Instalador.exe](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe) desde GitHub.
 2. Ejecuta el instalador, elige la carpeta y sigue el progreso. Si falta una dependencia, el asistente la instala y te avisa si Windows pide un reinicio.
-3. Abre **Mini Super** desde el Escritorio. En el primer arranque se descarga SQL Server Express, se crea el esquema y se te pide crear la cuenta del dueño.
+3. En una instalación nueva, configura el nombre y los logos de la tienda y crea la cuenta del dueño. Puedes retomar el asistente al abrir **Mini Super** desde el Escritorio.
 4. Para anclarlo, busca **Mini Super** en Inicio y elige **Anclar a la barra de tareas**.
 
 El programa queda en `<carpeta elegida>\MiniSuper.exe`. Por defecto se instala en
 `%LOCALAPPDATA%\Programs\Mini Super`. Cada vez que lo abras, arrancará Docker
 Desktop y SQL Server si estaban detenidos. Windows o Docker pueden pedir
 autorización durante el primer uso.
+
+Si Docker se reinicia con la aplicación abierta, Mini Super conserva el carrito
+y vuelve a conectarse cuando SQL Server esté disponible. Si se interrumpió un
+cobro, comprueba el historial de ventas antes de volver a cobrar.
 
 Entra como dueño y abre **Identidad de la tienda** para cambiar el nombre, el
 subtítulo y los logos que se muestran en la aplicación, los tickets y los
@@ -28,8 +32,9 @@ La base que se entrega es **solo esquema**. No incluye productos, ventas,
 compras, clientes, proveedores ni empleados de ejemplo. Quien descarga el
 programa da de alta su propio catálogo.
 
-Para que una instalación nueva pueda iniciar sesión hay que crear el primer
-**DUENO** con `scripts/crear_dueno.py`. No hay usuario ni contraseña por defecto.
+El asistente de Windows crea la primera cuenta de dueño. Si ejecutas el sistema
+desde el código fuente, usa `scripts/crear_dueno.py` para crearla. No hay usuario
+ni contraseña por defecto.
 
 ## Ejecutar desde el código fuente
 
@@ -73,21 +78,35 @@ La guía detallada, con capturas y solución de problemas, está en
 ## Estructura
 
 ```text
-backend/            API FastAPI, autenticación, routers y puente al módulo legado
+backend/            API FastAPI, autenticación y lógica compartida de la tienda
 frontend/           React + Vite; frontend/dist es lo que carga el escritorio
-desktop/            Lanzador pywebview y ventana fullscreen
+desktop/main.py     Lanzador pywebview y respaldos programados
+desktop/qt/         Interfaz clásica PyQt5 e impresión térmica
 sql/233.sql         Esquema base (sin INSERT de datos comerciales)
 sql/migrations/     Migraciones versionadas up/down
 scripts/            Migraciones y creación del primer DUENO
 compose.yaml        SQL Server 2022 + creación idempotente del esquema
 .vscode/            Tareas paso a paso para VS Code
 manual/             Guía PDF y capturas de la aplicación
-poe_final_2.2.py    Módulo legado requerido por backend/legacy.py
+tests/              Pruebas de regresión
 ```
 
-**No elimines `poe_final_2.2.py`.** `backend/legacy.py` lo carga en tiempo de
-ejecución y todos los routers usan ese puente para las consultas y procedimientos
-de venta, compra e inventario.
+Dentro de `backend/`, los routers validan las solicitudes y los permisos.
+`db.py` gestiona conexiones y transacciones. `operaciones.py` guarda las ventas
+y compras de ambas interfaces. `historial.py`, `reportes.py`, `tickets.py` y
+`respaldos.py` agrupan las operaciones de consulta, impresión y mantenimiento.
+
+Para actualizar desde el código fuente, aplica las migraciones antes de abrir
+la tienda. La versión `0005` incorpora el registro de compras con factura y
+la actualización de totales, existencias y movimientos en el esquema público.
+Si tenías una tarea semanal que apuntaba al archivo anterior, vuelve a crearla
+desde **Respaldos** para que apunte a `desktop/main.py --backup-auto`.
+
+La interfaz clásica se inicia con `python -m desktop.qt` desde la raíz.
+Ejecuta `python -m unittest discover -s tests` para comprobar la lógica local.
+La prueba de integración se habilita cuando `DB_NAME` termina en `_test`.
+Requiere el esquema migrado, el dueño y el cliente inicial. Revierte sus
+operaciones al terminar, aunque los contadores de identidad pueden avanzar.
 
 ## Seguridad
 
@@ -95,6 +114,15 @@ de venta, compra e inventario.
 - Contraseñas con bcrypt; nunca se guardan en texto plano.
 - Registro público apagado por defecto (`ALLOW_PUBLIC_REGISTER=false`).
 - Límite de intentos de login y bitácora de autenticación.
+- El dueño puede delegar la gestión de empleados. El encargado solo puede
+  administrar cuentas con permisos que él mismo posee. No puede modificar
+  su propia cuenta, la del dueño ni la de otro encargado, ni delegar esa función.
+- El permiso de exportar reportes exige acceso a la sección correspondiente.
+  El reporte general, el corte de caja y los movimientos de inventario
+  están reservados al dueño.
+- Para cambiar la contraseña del dueño, selecciona su cuenta en **Catálogos →
+  Empleados → Editar** y confirma la contraseña actual. Los cambios de acceso
+  y la restauración de una base requieren volver a iniciar sesión.
 - Respaldos opcionalmente cifrados con `BACKUP_ENCRYPTION_CERT`.
 - `.env`, `.venv`, `node_modules` y los respaldos no se versionan.
 

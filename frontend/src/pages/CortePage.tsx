@@ -21,7 +21,8 @@ import { KpiCard } from '../components/ui/KpiCard'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { CellValue, TableData } from '../types'
-import { dinero } from '../utils/csv'
+import { haceDias, hoy } from '../utils/fechas'
+import { descargarBlob, dinero } from '../utils/csv'
 
 interface CorteResumen {
   cols: string[]
@@ -36,24 +37,6 @@ interface CorteResumen {
 const ICONOS: LucideIcon[] = [CircleDollarSign, CreditCard, Coins, ReceiptText, Scale]
 const METODOS_CANONICOS = ['EFECTIVO', 'TARJETA', 'TRANSFERENCIA']
 
-/** Fecha local ISO (evita el desfase UTC de toISOString en horas nocturnas MX). */
-function isoLocal(fecha: Date): string {
-  const anio = fecha.getFullYear()
-  const mes = String(fecha.getMonth() + 1).padStart(2, '0')
-  const dia = String(fecha.getDate()).padStart(2, '0')
-  return `${anio}-${mes}-${dia}`
-}
-
-function hoy(): string {
-  return isoLocal(new Date())
-}
-
-function haceDias(dias: number): string {
-  const fecha = new Date()
-  fecha.setDate(fecha.getDate() - dias)
-  return isoLocal(fecha)
-}
-
 /** ISO de la BD -> dd/MM/yyyy [HH:mm]. */
 function fechaMx(valor: string | null): string {
   if (!valor) return 'N/D'
@@ -66,15 +49,6 @@ function fechaMx(valor: string | null): string {
 /** Fecha local en dd-mm-yyyy para el nombre del archivo descargado. */
 function fechaArchivo(): string {
   return hoy().split('-').reverse().join('-')
-}
-
-function descargarBlob(blob: Blob, nombre: string): void {
-  const url = URL.createObjectURL(blob)
-  const enlace = document.createElement('a')
-  enlace.href = url
-  enlace.download = nombre
-  enlace.click()
-  URL.revokeObjectURL(url)
 }
 
 /** Con responseType='blob' el detail de FastAPI llega como blob: se decodifica. */

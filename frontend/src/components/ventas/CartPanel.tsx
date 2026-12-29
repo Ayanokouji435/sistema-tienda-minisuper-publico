@@ -65,9 +65,8 @@ export function CartPanel({
   resetKey = 0,
 }: CartPanelProps) {
   const auth = useAuthOpcional()
-  // Sin proveedor (pruebas aisladas) se conserva el comportamiento histórico.
   const rol = String(auth?.user?.rol ?? '').trim().toUpperCase()
-  const puedeEditarPrecio = !auth?.user || rol === 'DUENO' || rol === 'SUPERVISOR'
+  const puedeEditarPrecio = rol === 'DUENO' || rol === 'SUPERVISOR'
   const [busqueda, setBusqueda] = useState('')
   const [codigoAltaRapida, setCodigoAltaRapida] = useState<string | null>(null)
   const [mensajeEscaneo, setMensajeEscaneo] = useState('')

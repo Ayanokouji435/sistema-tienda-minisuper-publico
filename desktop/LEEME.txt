@@ -1,12 +1,13 @@
-MINI SUPER · APLICACIÓN DE ESCRITORIO
+MINI SUPER 1.0.2 · APLICACIÓN DE ESCRITORIO
 
 Instala Mini Super con MiniSuper-Instalador.exe. El asistente muestra los
 componentes necesarios, permite elegir una carpeta y crea accesos en Escritorio
 e Inicio. MiniSuper.exe queda dentro de esa carpeta y usa los archivos que lo
 acompañan.
 
-Abre Mini Super desde el Escritorio. En el primer uso, se inicia Docker Desktop,
-se configura SQL Server Express con un esquema vacío y se solicita crear al dueño.
+En una instalación nueva, el asistente prepara Docker Desktop y SQL Server,
+te pide el nombre y los logos de la tienda y permite crear la cuenta del dueño.
+Si lo cierras antes de terminar, abre Mini Super desde el Escritorio para continuar.
 En los siguientes arranques, el programa inicia Docker y SQL Server si hace falta.
 
 Para fijar el acceso a la barra de tareas, busca Mini Super en Inicio, haz clic

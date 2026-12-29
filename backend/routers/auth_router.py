@@ -1,29 +1,38 @@
 """Login, registro publico y sesion."""
+
 from __future__ import annotations
 
 import logging
-import os
+from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
+from .. import credenciales, db
 from ..auth import (
     JWT_EXPIRE_MINUTES,
     SESSION_COOKIE,
+    Administrador,
+    UsuarioActual,
     _cookie_secure,
     create_access_token,
-    get_current_user,
-    require_admin,
 )
-from ..legacy import legacy
-from ..schemas import LoginRequest, PasswordResetRequest, RegisterRequest, RegisterResponse, TokenResponse
+from ..schemas import (
+    LoginRequest,
+    PasswordResetRequest,
+    RegisterRequest,
+    RegisterResponse,
+    TokenResponse,
+)
 from ..seguridad import (
     TIPO_LOGIN,
     TIPO_RESET,
     auditar,
     bloqueo_restante,
     limpiar_fallos,
+    registrar_consulta,
     registrar_fallo,
+    registro_publico_activo,
     validar_password_nueva,
 )
 
@@ -31,25 +40,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-# Permisos del registro publico (legado RegisterWindow): solo consultar productos y stock.
-INSERT_REGISTRO = """
-    INSERT INTO dbo.empleado(
-        nombre, usuario, [password], password_hash, rol,
-        creado_en, actualizado_en,
-        puede_ver_productos, puede_ver_stock, puede_ver_ventas,
-        puede_crear_ventas, puede_crear_compras,
-        puede_editar_inventario, puede_gestionar_promociones,
-        puede_gestionar_empleados, puede_gestionar_categorias,
-        puede_ajustar_inventario, puede_exportar_reportes
-    ) VALUES (?, ?, '', ?, 'CAJERO',
-        ?, ?,
-        1, 1, 0,
-        0, 0,
-        0, 0,
-        0, 0,
-        0, 0
-    );
-"""
 
 def _registrar_fallo_login(clave: tuple[str, str], ahora: float) -> None:
     """Compatibilidad con las pruebas y llamadas internas existentes."""
@@ -62,10 +52,6 @@ def _login_bloqueado(clave: tuple[str, str], ahora: float) -> int:
 
 def _limpiar_fallos_login(clave: tuple[str, str]) -> None:
     limpiar_fallos(clave[0], clave[1], TIPO_LOGIN)
-
-
-def registro_publico_activo() -> bool:
-    return (os.getenv("ALLOW_PUBLIC_REGISTER") or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _auditar(usuario: str, accion: str, exito: bool, ip: str, detalle: str) -> None:
@@ -85,9 +71,14 @@ def login(request: LoginRequest, http_request: Request, response: Response) -> T
             headers={"Retry-After": str(restantes)},
         )
 
+    inicio = datetime.now(UTC)
     try:
-        auth: dict[str, Any] | None = legacy.validar_login_bd(request.usuario, request.password)
-    except Exception as exc:  # noqa: BLE001 - pyodbc puede fallar por red/servidor
+        auth: dict[str, Any] | None = credenciales.validar_login_bd(
+            request.usuario, request.password
+        )
+    except db.DatabaseUnavailable:
+        raise
+    except Exception as exc:
         logger.exception("No se pudo validar el login contra la base de datos")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -102,7 +93,7 @@ def login(request: LoginRequest, http_request: Request, response: Response) -> T
         )
     _limpiar_fallos_login(clave)
     _auditar(request.usuario, "login", True, ip, f"Rol={auth.get('rol', '')}")
-    token = create_access_token(auth)
+    token = create_access_token(auth, inicio=inicio)
     # La UI de escritorio envia X-Requested-With; los clientes de API que no
     # lo envian siguen recibiendo el token en el cuerpo y no reciben cookie.
     if (http_request.headers.get("x-requested-with") or "").strip().lower() == "xmlhttprequest":
@@ -122,82 +113,10 @@ def login(request: LoginRequest, http_request: Request, response: Response) -> T
 def register(request: RegisterRequest) -> RegisterResponse:
     """Crea una cuenta de consulta solo si el registro publico esta habilitado.
 
-    Reproduce las reglas del RegisterWindow del legado y nunca permite crear
-    un DUENO: el rol y los permisos quedan fijos en el INSERT.
+    El rol y los permisos de consulta son fijos en ambas interfaces.
     """
-    if not registro_publico_activo():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="El registro público está deshabilitado.",
-        )
-
-    extras = request.model_extra or {}
-    if str(extras.get("rol", "")).strip().upper() == "DUENO":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se puede crear una cuenta con rol DUENO.",
-        )
-
-    nombre = request.nombre.strip()
     usuario = request.usuario.strip()
-    password = request.password
-    confirmar = request.confirmar_password
-
-    if not nombre:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El nombre completo es obligatorio.",
-        )
-    if not usuario:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El usuario es obligatorio.",
-        )
-    if " " in usuario:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El usuario ingresado no es válido (no debe contener espacios).",
-        )
-    validar_password_nueva(password, usuario)
-    if password != confirmar:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La confirmación de contraseña no es válida.",
-        )
-
-    existe = legacy.db_fetchone(
-        "SELECT 1 FROM dbo.empleado WHERE usuario=? AND ISNULL(eliminado,0)=0;",
-        (usuario,),
-    )
-    if existe:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="El usuario ingresado ya está en uso.",
-        )
-
-    # Fecha CDMX del legado (get_cdmx_now_naive) para las columnas de auditoria.
-    fecha = legacy.get_cdmx_now_naive()
-    try:
-        legacy.db_execute(
-            INSERT_REGISTRO,
-            (nombre, usuario, legacy.hash_password(password), fecha, fecha),
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        texto = str(exc).lower()
-        if any(marca in texto for marca in ("duplicate", "unique", "2601", "2627")):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="El usuario ingresado ya está en uso.",
-            ) from exc
-        logger.exception("Error al registrar cuenta de consulta para '%s'", usuario)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se pudo crear la cuenta. Intenta de nuevo más tarde.",
-        ) from exc
-
-    logger.info("Cuenta de consulta creada para usuario '%s'", usuario)
+    registrar_consulta(request.nombre, usuario, request.password, request.confirmar_password)
     return RegisterResponse(
         mensaje=(
             f"Cuenta creada correctamente.\n\nUsuario: {usuario}\n\n"
@@ -213,9 +132,7 @@ def register_status() -> dict[str, bool]:
 
 @router.post("/password-reset")
 def password_reset(
-    request: PasswordResetRequest,
-    http_request: Request,
-    user: dict[str, Any] = Depends(require_admin),
+    request: PasswordResetRequest, http_request: Request, user: Administrador
 ) -> dict[str, str]:
     ip = http_request.client.host if http_request.client else "unknown"
     usuario_objetivo = request.usuario.strip()
@@ -231,34 +148,44 @@ def password_reset(
             headers={"Retry-After": str(restantes)},
         )
 
-    fila_dueno = legacy.db_fetchone(
-        "SELECT password_hash FROM dbo.empleado WHERE id_empleado=? AND UPPER(LTRIM(RTRIM(rol)))='DUENO' AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;",
+    fila_dueno = db.fetchone(
+        "SELECT password_hash FROM dbo.empleado WHERE id_empleado=? AND UPPER(LTRIM(RTRIM(rol)))='DUENO' AND id_estatus=1 AND ISNULL(eliminado,0)=0;",
         (user["id_empleado"],),
     )
-    if not fila_dueno or not legacy.verify_password(request.password_actual, fila_dueno[0]):
+    if not fila_dueno or not credenciales.verify_password(request.password_actual, fila_dueno[0]):
         registrar_fallo(user["usuario"], ip, TIPO_RESET)
-        _auditar(usuario_objetivo, "password_reset", False, ip, "Contrasena actual del DUENO incorrecta")
+        _auditar(
+            usuario_objetivo, "password_reset", False, ip, "Contrasena actual del DUENO incorrecta"
+        )
         raise HTTPException(status_code=401, detail="No se pudo verificar la contraseña actual.")
 
     limpiar_fallos(user["usuario"], ip, TIPO_RESET)
-    objetivo = legacy.db_fetchone(
-        "SELECT id_empleado FROM dbo.empleado WHERE usuario=? AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;",
+    objetivo = db.fetchone(
+        "SELECT id_empleado FROM dbo.empleado WHERE usuario=? AND id_estatus=1 AND ISNULL(eliminado,0)=0;",
         (usuario_objetivo,),
     )
     if not objetivo:
-        _auditar(usuario_objetivo, "password_reset", False, ip, "Usuario objetivo inexistente o inactivo")
+        _auditar(
+            usuario_objetivo, "password_reset", False, ip, "Usuario objetivo inexistente o inactivo"
+        )
         raise HTTPException(status_code=404, detail="No se encontró el usuario activo indicado.")
 
-    legacy.db_execute(
+    db.execute(
         "UPDATE dbo.empleado SET password_hash=?, [password]='', password_actualizada_en=SYSUTCDATETIME() WHERE id_empleado=?;",
-        (legacy.hash_password(request.password_nueva), int(objetivo[0])),
+        (credenciales.hash_password(request.password_nueva), int(objetivo[0])),
     )
-    _auditar(usuario_objetivo, "password_reset", True, ip, f"Restablecida por DUENO id={user['id_empleado']}")
+    _auditar(
+        usuario_objetivo,
+        "password_reset",
+        True,
+        ip,
+        f"Restablecida por DUENO id={user['id_empleado']}",
+    )
     return {"mensaje": "Contraseña actualizada correctamente."}
 
 
 @router.get("/me")
-def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def me(user: UsuarioActual) -> dict[str, Any]:
     return user
 
 

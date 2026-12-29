@@ -7,7 +7,7 @@ import { CatalogosPage } from './pages/CatalogosPage'
 import { ComprasPage, VentasPage } from './pages/OperacionesPage'
 import { CortePage } from './pages/CortePage'
 import { DashboardPage } from './pages/DashboardPage'
-import { InventarioPage } from './pages/InventarioPage'
+import { InventarioPage, puedeAbrirInventario } from './pages/InventarioPage'
 import { LoginPage } from './pages/LoginPage'
 import { RegisterPage } from './pages/RegisterPage'
 import { ReportesPage } from './pages/ReportesPage'
@@ -35,28 +35,20 @@ export function RequirePermission({ children, permisos = [], adminOnly = false }
   return <>{children}</>
 }
 
-/**
- * "Consulta de productos" se abre para cualquier empleado con
- * `puede_ver_productos`, sin exigir permisos de stock.
- * Solo esa pestaña de /inventario se abre con ese flag; las demás mantienen
- * sus permisos de inventario/ajuste. DUENO pasa siempre.
- */
 function GuardiaInventario({ children }: { children: ReactNode }) {
+  const { user } = useAuth()
   const { search } = useLocation()
   const tab = new URLSearchParams(search).get('tab')
-  const permisos = tab === 'consulta'
-    ? ['puede_ver_productos']
-    : ['puede_ver_stock', 'puede_editar_inventario', 'puede_ajustar_inventario']
-  return <RequirePermission permisos={permisos}>{children}</RequirePermission>
+  return puedeAbrirInventario(user, tab) ? children : <Navigate to="/" replace />
 }
 
 export default function App() {
-  const { user, loading } = useAuth()
+  const { user, loading, bdConectada } = useAuth()
 
   if (loading) {
     return (
       <div className="grid min-h-screen place-items-center">
-        <LoaderCircle className="h-8 w-8 animate-spin text-brand-500" />
+        {bdConectada === false ? <p role="status">Reconectando con la base de datos…</p> : <LoaderCircle className="h-8 w-8 animate-spin text-brand-500" />}
       </div>
     )
   }

@@ -5,6 +5,7 @@ Reglas:
 - Cada migracion corre en una transaccion; si falla, no se registra.
 - ``--down VERSION`` ejecuta el ``.down.sql`` y elimina el registro.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -97,11 +98,10 @@ def main() -> int:
     parser.add_argument("--confirmar", default="")
     args = parser.parse_args()
 
-    if not args.db.lower().endswith("_test"):
-        if not args.allow_prod or args.confirmar != args.db:
-            print(f"Rechazado: {args.db!r} no es una base _test.", file=sys.stderr)
-            print("Para produccion usa --allow-prod --confirmar " + args.db, file=sys.stderr)
-            return 2
+    if not args.db.lower().endswith("_test") and (not args.allow_prod or args.confirmar != args.db):
+        print(f"Rechazado: {args.db!r} no es una base _test.", file=sys.stderr)
+        print("Para produccion usa --allow-prod --confirmar " + args.db, file=sys.stderr)
+        return 2
 
     return aplicar(args.db, down_version=args.down, dry_run=args.dry_run)
 

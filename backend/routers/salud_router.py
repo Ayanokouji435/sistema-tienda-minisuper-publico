@@ -3,13 +3,14 @@
 Los estados los registra ``backend.bootstrap.lifespan`` al iniciar la API, de
 modo que las respuestas son rapidas y no repiten consultas en cada peticion.
 """
+
 from __future__ import annotations
 
 from typing import Any
 
 from fastapi import APIRouter
 
-from ..bootstrap import estado_arranque, estado_esquema, estado_granel
+from ..bootstrap import db_conectada, estado_arranque, estado_esquema, estado_granel
 
 router = APIRouter(prefix="/api/salud", tags=["salud"])
 
@@ -23,7 +24,7 @@ def salud() -> dict[str, Any]:
 @router.get("/db")
 def db() -> dict[str, Any]:
     """Comprobación en vivo de SQL Server (equivalente a /api/health/db)."""
-    conectada = bool(estado_arranque()["db_conectada"])
+    conectada = db_conectada()
     return {
         "status": "ok" if conectada else "error",
         "mensaje": "Base de datos conectada" if conectada else "Base de datos no disponible",

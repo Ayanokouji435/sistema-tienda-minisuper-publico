@@ -1,22 +1,23 @@
 """Lectura y administracion (CRUD) de catalogos.
 
-Las altas, ediciones y bajas replican las reglas del modulo legado
-``poe_final_2.2.py`` (admin, catalogos) usando SQL parametrizado.
+Las altas, ediciones y bajas usan SQL parametrizado.
 """
+
 from __future__ import annotations
 
 import logging
 import math
 from collections.abc import Callable
 from datetime import date, timedelta
-from typing import Any
+from typing import Annotated, Any
 
+import pyodbc
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ..auth import get_current_user
+from .. import credenciales, db, permisos, telefonos
+from ..auth import UsuarioActual
 from ..errors import es_error_duplicado, mensaje_bd_seguro
-from ..legacy import legacy
 from ..schemas import IdRequest
 from ..seguridad import validar_password_nueva
 from ..utils import json_safe, ocultar_columnas, table_payload
@@ -27,8 +28,7 @@ router = APIRouter(prefix="/api/catalogos", tags=["catalogos"])
 
 
 # ---------------------------------------------------------------------------
-# Permisos del panel legado (ROLES_PREDEFINIDOS, poe_final 10176-10209).
-# Duenos siempre pasan. Se define aqui para no modificar backend/auth.py.
+# Permisos por rol.
 # ---------------------------------------------------------------------------
 PERMISO_POR_ENTIDAD: dict[str, str] = {
     "categorias": "puede_gestionar_categorias",
@@ -37,46 +37,24 @@ PERMISO_POR_ENTIDAD: dict[str, str] = {
 }
 
 
-def require_catalogo(
-    entidad: str,
-    usuario: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
+def require_catalogo(entidad: str, usuario: UsuarioActual) -> dict[str, Any]:
     """Exige el flag del legado para las entidades que lo requieren.
 
     Productos exige `puede_ver_productos`; clientes y proveedores sólo los
     consulta el DUENO (pestañas adminOnly). Las escrituras se cubren abajo.
     """
-    rol = str(usuario.get("rol", "")).upper()
-    if rol == "DUENO":
-        return usuario
-
-    # Estas dos entidades sólo se consultan desde la pestaña adminOnly del
-    # frontend; no deben quedar abiertas a cualquier empleado autenticado.
-    if entidad in {"clientes", "proveedores"}:
-        raise HTTPException(status_code=403, detail="Se requiere rol DUENO")
-
-    if entidad == "productos":
-        permiso = "puede_ver_productos"
-    else:
-        permiso = PERMISO_POR_ENTIDAD.get(entidad)
-
-    if permiso:
-        permisos = usuario.get("permisos", {})
-        if not isinstance(permisos, dict):
-            permisos = {}
-        if not permisos.get(permiso) and not usuario.get(permiso):
-            raise HTTPException(
-                status_code=403, detail=f"Permiso requerido: {permiso}"
-            )
+    _config(entidad)
+    accion = "puede_ver_productos" if entidad == "productos" else PERMISO_POR_ENTIDAD.get(entidad)
+    if not permisos.permitido(usuario, accion or ""):
+        raise HTTPException(status_code=403, detail="No tienes acceso a este catálogo.")
     return usuario
 
 
 def require_catalogo_escritura(
-    entidad: str,
-    usuario: dict[str, Any] = Depends(require_catalogo),
+    entidad: str, usuario: Annotated[dict[str, Any], Depends(require_catalogo)]
 ) -> dict[str, Any]:
     """Escrituras: flag del legado si existe; si no, se conserva DUENO."""
-    if entidad not in PERMISO_POR_ENTIDAD and str(usuario.get("rol", "")).upper() != "DUENO":
+    if entidad not in PERMISO_POR_ENTIDAD and not permisos.permitido(usuario):
         raise HTTPException(status_code=403, detail="Se requiere rol DUENO")
     return usuario
 
@@ -264,7 +242,7 @@ CATALOGOS: dict[str, dict[str, str]] = {
             WHERE ISNULL(emp.id_estatus,1)=2 OR ISNULL(emp.eliminado,0)=1
             ORDER BY emp.nombre;
         """,
-        "reactivar": "UPDATE dbo.empleado SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_empleado=?;",
+        "reactivar": "UPDATE dbo.empleado SET password_actualizada_en=SYSUTCDATETIME(), eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_empleado=?;",
     },
 }
 
@@ -272,17 +250,19 @@ CATALOGOS: dict[str, dict[str, str]] = {
 @router.get("/{entidad}")
 def listar(
     entidad: str,
+    user: Annotated[dict[str, Any], Depends(require_catalogo)],
     inactivos: bool = False,
-    user: dict[str, Any] = Depends(require_catalogo),
 ) -> dict[str, Any]:
     config = CATALOGOS.get(entidad)
     if not config:
         raise HTTPException(status_code=404, detail=f"Catalogo desconocido: {entidad}")
-    cols, rows = legacy.db_fetchall(config["inactivos" if inactivos else "activos"])
+    cols, rows = db.fetchall(config["inactivos" if inactivos else "activos"])
     tabla = table_payload(cols, rows)
-    if entidad == "productos" and str(user.get("rol", "")).upper() != "DUENO":
+    if entidad == "productos" and not permisos.permitido(user):
         # El costo es informacion financiera: solo el DUENO recibe las columnas.
         tabla = ocultar_columnas(tabla, {"precio_compra", "costo_promedio"})
+        if not permisos.permitido(user, "puede_ver_stock"):
+            tabla = ocultar_columnas(tabla, {"stock", "stock_minimo", "stock_maximo"})
     return tabla
 
 
@@ -290,14 +270,16 @@ def listar(
 def reactivar(
     entidad: str,
     request: IdRequest,
-    _user: dict[str, Any] = Depends(require_catalogo_escritura),
+    _user: Annotated[dict[str, Any], Depends(require_catalogo_escritura)],
 ) -> dict[str, Any]:
     config = CATALOGOS.get(entidad)
     if not config:
         raise HTTPException(status_code=404, detail=f"Catalogo desconocido: {entidad}")
-    _exigir_no_modificar_dueno(entidad, request.id, _user)
     _modificar_registro(
-        entidad, request.id, lambda cur: cur.execute(config["reactivar"], (request.id,)),
+        entidad,
+        request.id,
+        lambda cur: cur.execute(config["reactivar"], (request.id,)),
+        usuario=_user,
         reactivar=True,
     )
     return {"ok": True, "entidad": entidad, "id": request.id}
@@ -490,29 +472,32 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 
 # El legado pone el nombre en read_only al editar estos catalogos
 # (9950, 10042, 10145, 10242/10363); el UPDATE no incluye esa columna.
-NOMBRE_READONLY = frozenset(
-    {"clientes", "proveedores", "promociones", "empleados"}
-)
+NOMBRE_READONLY = frozenset({"clientes", "proveedores", "promociones", "empleados"})
 
-ACTUALIZADO_EN = frozenset(
-    {"productos", "clientes", "proveedores", "promociones", "empleados"}
-)
+ACTUALIZADO_EN = frozenset({"productos", "clientes", "proveedores", "promociones", "empleados"})
 
 # La BD legada solo acepta pieza/granel. La web ofrecia kg/g/l: se normalizan
 # a granel y se devuelve un aviso en la respuesta.
 UNIDADES_VALIDAS = frozenset({"pieza", "granel"})
 UNIDADES_A_GRANEL = frozenset(
     {
-        "kg", "g", "l", "lt",
-        "kilo", "kilos", "gramo", "gramos",
-        "kilogramo", "kilogramos", "litro", "litros",
+        "kg",
+        "g",
+        "l",
+        "lt",
+        "kilo",
+        "kilos",
+        "gramo",
+        "gramos",
+        "kilogramo",
+        "kilogramos",
+        "litro",
+        "litros",
     }
 )
 
 # Campos del body de promociones que no son columnas de dbo.promocion.
-PROMO_DETALLE_CAMPOS: tuple[str, ...] = (
-    "aplica_todos", "id_producto", "cantidad_min"
-)
+PROMO_DETALLE_CAMPOS: tuple[str, ...] = ("aplica_todos", "id_producto", "cantidad_min")
 
 BAJA_SQL: dict[str, str] = {
     "categorias": "UPDATE dbo.categoria SET eliminado=1, id_estatus=2 WHERE id_categoria=?;",
@@ -520,46 +505,13 @@ BAJA_SQL: dict[str, str] = {
     "clientes": "UPDATE dbo.cliente SET eliminado=1, id_estatus=2, actualizado_en=SYSDATETIME() WHERE id_cliente=?;",
     "proveedores": "UPDATE dbo.proveedor SET eliminado=1, id_estatus=2, actualizado_en=SYSDATETIME() WHERE id_proveedor=?;",
     "promociones": "UPDATE dbo.promocion SET eliminado=1, id_estatus=2, activa=0, actualizado_en=SYSDATETIME() WHERE id_promocion=?;",
-    "empleados": "UPDATE dbo.empleado SET eliminado=1, id_estatus=2, actualizado_en=SYSDATETIME() WHERE id_empleado=?;",
+    "empleados": "UPDATE dbo.empleado SET password_actualizada_en=SYSUTCDATETIME(), eliminado=1, id_estatus=2, actualizado_en=SYSDATETIME() WHERE id_empleado=?;",
 }
 
 # Permisos por rol (mismos valores que el panel legado; DUENO = todos).
-CAMPOS_PERMISO: tuple[str, ...] = tuple(
-    c for c in CAMPOS["empleados"] if c.startswith("puede_")
-)
-PERMISOS_ROL: dict[str, dict[str, bool]] = {
-    "CAJERO": {
-        "puede_ver_productos": True, "puede_ver_stock": True,
-        "puede_ver_ventas": True, "puede_crear_ventas": True,
-        "puede_crear_compras": False, "puede_editar_inventario": False,
-        "puede_gestionar_promociones": False, "puede_gestionar_empleados": False,
-        "puede_gestionar_categorias": False, "puede_ajustar_inventario": False,
-        "puede_exportar_reportes": False,
-    },
-    "BODEGUERO": {
-        "puede_ver_productos": True, "puede_ver_stock": True,
-        "puede_ver_ventas": False, "puede_crear_ventas": False,
-        "puede_crear_compras": True, "puede_editar_inventario": True,
-        "puede_gestionar_promociones": False, "puede_gestionar_empleados": False,
-        "puede_gestionar_categorias": False, "puede_ajustar_inventario": True,
-        "puede_exportar_reportes": False,
-    },
-    "SUPERVISOR": {
-        "puede_ver_productos": True, "puede_ver_stock": True,
-        "puede_ver_ventas": True, "puede_crear_ventas": True,
-        "puede_crear_compras": True, "puede_editar_inventario": True,
-        "puede_gestionar_promociones": True, "puede_gestionar_empleados": False,
-        "puede_gestionar_categorias": True, "puede_ajustar_inventario": True,
-        "puede_exportar_reportes": True,
-    },
-    "PROMOTOR": {
-        "puede_ver_productos": True, "puede_ver_stock": False,
-        "puede_ver_ventas": False, "puede_crear_ventas": False,
-        "puede_crear_compras": False, "puede_editar_inventario": False,
-        "puede_gestionar_promociones": True, "puede_gestionar_empleados": False,
-        "puede_gestionar_categorias": True, "puede_ajustar_inventario": False,
-        "puede_exportar_reportes": False,
-    },
+CAMPOS_PERMISO = permisos.CAMPOS
+PERMISOS_ROL = {
+    **credenciales.ROLES_PREDEFINIDOS,
     "DUENO": {campo: True for campo in CAMPOS_PERMISO},
 }
 ROLES_VALIDOS = frozenset(PERMISOS_ROL)
@@ -577,10 +529,10 @@ def _config(entidad: str) -> None:
 
 
 def _fetchone(sql: str, params: tuple[Any, ...] = ()) -> Any:
-    """db_fetchone con errores de BD traducidos a HTTPException 400."""
+    """fetchone con errores de BD traducidos a HTTPException 400."""
     try:
-        return legacy.db_fetchone(sql, params)
-    except Exception as exc:  # noqa: BLE001 - errores de pyodbc muy variados
+        return db.fetchone(sql, params)
+    except Exception as exc:
         logger.exception("Fallo una consulta auxiliar del catálogo")
         raise HTTPException(
             status_code=400,
@@ -600,28 +552,18 @@ def _traducir_error_db(exc: Exception) -> None:
     ) from exc
 
 
-def _execute(sql: str, params: tuple[Any, ...] = ()) -> int:
-    """db_execute parametrizado; violaciones de unicidad se reportan como 409."""
-    try:
-        return legacy.db_execute(sql, params)
-    except Exception as exc:  # noqa: BLE001
-        _traducir_error_db(exc)
-
-
-
-
-def _exigir_no_modificar_dueno(entidad: str, registro_id: int, usuario: dict[str, Any]) -> None:
-    """Un empleado con permiso de gestión no puede tocar la cuenta del DUENO."""
-    if entidad != "empleados":
-        return
-    if str(usuario.get("rol", "")).upper() == "DUENO":
-        return
-    fila = _fetchone("SELECT rol FROM dbo.empleado WHERE id_empleado=?;", (registro_id,))
-    if fila and str(fila[0]).strip().upper() == "DUENO":
-        raise HTTPException(
-            status_code=403,
-            detail="Sólo el DUENO puede modificar la cuenta del DUENO.",
-        )
+def _autorizar_empleado(cur, usuario, empleado_id=None, cambios=None) -> None:
+    """Validar la cuenta actual y la resultante bajo el bloqueo de la escritura."""
+    actor = permisos.cuenta(usuario["id_empleado"], cur=cur)
+    if not actor or not permisos.permitido(actor, "puede_gestionar_empleados"):
+        raise HTTPException(status_code=403, detail="No puedes gestionar empleados.")
+    destino = {}
+    if empleado_id is not None:
+        destino = permisos.cuenta(empleado_id, cur=cur, incluir_bajas=True)
+        if not destino or not permisos.puede_administrar(actor, destino):
+            raise HTTPException(status_code=403, detail="No puedes modificar esta cuenta.")
+    if cambios is not None and not permisos.puede_administrar(actor, {**destino, **cambios}):
+        raise HTTPException(status_code=403, detail="No puedes conceder estos permisos.")
 
 
 def _validar_payload(entidad: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -640,9 +582,7 @@ def _validar_payload(entidad: str, payload: dict[str, Any]) -> dict[str, Any]:
     return modelo.model_dump(exclude_unset=True)
 
 
-def _exigir_unico(
-    entidad: str, campo: str, valor: Any, excluir_id: int | None = None
-) -> None:
+def _exigir_unico(entidad: str, campo: str, valor: Any, excluir_id: int | None = None) -> None:
     """409 si otro registro activo ya usa el mismo valor en el campo indicado."""
     if valor in (None, ""):
         return
@@ -663,15 +603,20 @@ def _exigir_unico(
 
 
 def _modificar_registro(
-    entidad: str, registro_id: int, modificar: Callable, *, reactivar: bool = False,
+    entidad: str,
+    registro_id: int,
+    modificar: Callable,
+    *,
+    usuario: dict[str, Any],
+    reactivar: bool = False,
 ) -> Any:
     """Comprueba y modifica la misma fila bajo bloqueo, sin depender de rowcount/NOCOUNT."""
     activo = "ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0"
     if reactivar and entidad in {"productos", "promociones"}:
         activo += " AND activo=1" if entidad == "productos" else " AND activa=1"
 
-    def _run():
-        with legacy.get_db_cursor(commit=True) as (_, cur):
+    try:
+        with db.sql_cursor(commit=True) as cur:
             cur.execute(
                 f"SELECT CASE WHEN {activo} THEN 1 ELSE 0 END "
                 f"FROM {TABLAS[entidad]} WITH (UPDLOCK, HOLDLOCK) WHERE {ID_COLS[entidad]}=?;",
@@ -684,12 +629,12 @@ def _modificar_registro(
                     status_code=404,
                     detail=f"No se encontró un {cual} de {NOMBRES[entidad]} con id {registro_id}.",
                 )
+            if entidad == "empleados":
+                _autorizar_empleado(cur, usuario, registro_id)
             if reactivar and fila[0]:
                 return None  # Ya activo: tampoco se altera actualizado_en.
             return modificar(cur)
 
-    try:
-        return legacy.run_db_operation("modificar_catalogo", _run)
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -724,7 +669,15 @@ def _normalizar(
     """
     datos = dict(datos)
     avisos: list[str] = []
-    for campo in ("nombre", "usuario", "telefono", "codigo_barras", "marca", "ubicacion", "contenido_neto", "password"):
+    for campo in (
+        "nombre",
+        "usuario",
+        "telefono",
+        "codigo_barras",
+        "marca",
+        "ubicacion",
+        "contenido_neto",
+    ):
         if campo in datos and isinstance(datos[campo], str):
             datos[campo] = datos[campo].strip() or None
 
@@ -753,7 +706,7 @@ def _normalizar(
             _exigir_unico(entidad, "nombre", datos["nombre"], registro_id)
         if "telefono" in datos:
             tel = datos["telefono"] or ""
-            if not legacy.telefono_valido(tel):
+            if not telefonos.telefono_valido(tel):
                 raise HTTPException(
                     status_code=400,
                     detail="El teléfono no es válido; debe tener exactamente 10 dígitos.",
@@ -763,7 +716,7 @@ def _normalizar(
                 if entidad == "clientes"
                 else {"excluir_proveedor": registro_id}
             )
-            if legacy.telefono_duplicado_global(tel, **exclusion):
+            if telefonos.telefono_duplicado_global(tel, **exclusion):
                 raise HTTPException(
                     status_code=409, detail="El teléfono ya está registrado en el sistema."
                 )
@@ -775,13 +728,12 @@ def _normalizar(
             _exigir_unico(entidad, "codigo_barras", datos["codigo_barras"], registro_id)
         if "id_categoria" in datos:
             existe = _fetchone(
-                "SELECT TOP 1 1 FROM dbo.categoria "
-                "WHERE id_categoria=? AND ISNULL(eliminado,0)=0;",
+                "SELECT TOP 1 1 FROM dbo.categoria WHERE id_categoria=? AND ISNULL(eliminado,0)=0;",
                 (datos["id_categoria"],),
             )
             if existe is None:
                 raise HTTPException(status_code=400, detail="La categoría indicada no existe.")
-        if "unidad_medida" in datos and datos["unidad_medida"]:
+        if datos.get("unidad_medida"):
             unidad = str(datos["unidad_medida"]).strip().lower()
             if unidad in UNIDADES_A_GRANEL:
                 datos["unidad_medida"] = "granel"
@@ -797,8 +749,12 @@ def _normalizar(
                     detail="La unidad de medida debe ser 'pieza' o 'granel'.",
                 )
         for campo in (
-            "precio_compra", "precio_venta", "stock", "stock_minimo",
-            "stock_maximo", "costo_promedio",
+            "precio_compra",
+            "precio_venta",
+            "stock",
+            "stock_minimo",
+            "stock_maximo",
+            "costo_promedio",
         ):
             if campo not in datos or datos[campo] is None:
                 continue
@@ -817,8 +773,7 @@ def _normalizar(
             datos["activo"] = int(bool(datos["activo"]))
         if "id_proveedor_principal" in datos and datos["id_proveedor_principal"] is not None:
             existe = _fetchone(
-                "SELECT TOP 1 1 FROM dbo.proveedor "
-                "WHERE id_proveedor=? AND ISNULL(eliminado,0)=0;",
+                "SELECT TOP 1 1 FROM dbo.proveedor WHERE id_proveedor=? AND ISNULL(eliminado,0)=0;",
                 (datos["id_proveedor_principal"],),
             )
             if existe is None:
@@ -844,9 +799,7 @@ def _normalizar(
                     detail="El valor de la promoción debe ser un número finito mayor que 0.",
                 )
         if crear:
-            _validar_porcentaje_promocion(
-                datos.get("tipo", "PORCENTAJE"), datos.get("valor", 1.0)
-            )
+            _validar_porcentaje_promocion(datos.get("tipo", "PORCENTAJE"), datos.get("valor", 1.0))
         inicio, fin = datos.get("fecha_inicio"), datos.get("fecha_fin")
         if inicio is not None and fin is not None and fin < inicio:
             raise HTTPException(
@@ -873,6 +826,8 @@ def _normalizar(
         pwd = datos.pop("password", None)
         rol = datos.get("rol")
         # El legado usa CAJERO como rol por defecto (10245-10247).
+        if not crear and "rol" in datos and rol is None:
+            raise HTTPException(status_code=400, detail="El rol es obligatorio.")
         if crear and rol is None:
             rol = "CAJERO"
             datos["rol"] = rol
@@ -912,7 +867,7 @@ def _normalizar(
                     base[campo] = bool(datos[campo])
                 datos[campo] = int(bool(base[campo]))
             datos["password"] = "__BCRYPT__"
-            datos["password_hash"] = legacy.hash_password(pwd)
+            datos["password_hash"] = credenciales.hash_password(pwd)
         else:
             if rol is not None:
                 base = PERMISOS_ROL[rol]
@@ -934,7 +889,7 @@ def _normalizar(
                     usuario_politica = fila_usuario[0] if fila_usuario else ""
                 validar_password_nueva(str(pwd), str(usuario_politica or ""))
                 datos["password"] = "__BCRYPT__"
-                datos["password_hash"] = legacy.hash_password(pwd)
+                datos["password_hash"] = credenciales.hash_password(pwd)
 
     return datos, avisos
 
@@ -976,16 +931,18 @@ def _preparar_alta(entidad: str, datos: dict[str, Any]) -> dict[str, Any]:
     return {campo: valores[campo] for campo in CAMPOS[entidad] if campo in valores}
 
 
-def _ultimo_id(entidad: str) -> int:
-    """Recupera el id asignado tras el INSERT (SCOPE_IDENTITY no cruza conexiones)."""
-    fila = _fetchone(
-        f"SELECT ISNULL(MAX({ID_COLS[entidad]}),0) FROM {TABLAS[entidad]};", ()
+def _insertar(cur: Any, entidad: str, valores: dict[str, Any]) -> int:
+    """Obtiene la identidad del mismo INSERT incluso con altas concurrentes."""
+    columnas = ", ".join(CAMPOS[entidad][campo] for campo in valores)
+    marcadores = ", ".join("?" for _ in valores)
+    cur.execute(
+        f"INSERT INTO {TABLAS[entidad]} ({columnas}) VALUES ({marcadores}); "
+        "SELECT CAST(SCOPE_IDENTITY() AS int);",
+        tuple(valores.values()),
     )
-    if not fila or not fila[0]:
-        raise HTTPException(
-            status_code=500, detail="No se pudo obtener el id del registro creado."
-        )
-    return int(fila[0])
+    if not db.advance_to_resultset(cur) or not (nuevo_id := cur.fetchval()):
+        raise RuntimeError("No se pudo obtener la identidad del registro creado.")
+    return int(nuevo_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1033,68 +990,57 @@ def _sentencias_detalle_promocion(
         ("DELETE FROM dbo.promocion_detalle WHERE id_promocion=?;", (id_promocion,))
     ]
     if bool(detalle.get("aplica_todos")):
-        sentencias.append((
-            "INSERT INTO dbo.promocion_detalle (id_promocion, id_producto, cantidad_min) "
-            "SELECT ?, id_producto, ? FROM dbo.producto "
-            "WHERE activo=1 AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;",
-            (id_promocion, cantidad_min),
-        ))
+        sentencias.append(
+            (
+                (
+                    "INSERT INTO dbo.promocion_detalle (id_promocion, id_producto, cantidad_min) "
+                    "SELECT ?, id_producto, ? FROM dbo.producto "
+                    "WHERE activo=1 AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;"
+                ),
+                (id_promocion, cantidad_min),
+            )
+        )
     else:
-        sentencias.append((
-            "INSERT INTO dbo.promocion_detalle (id_promocion, id_producto, cantidad_min) "
-            "VALUES (?, ?, ?);",
-            (id_promocion, int(detalle["id_producto"]), cantidad_min),
-        ))
+        sentencias.append(
+            (
+                (
+                    "INSERT INTO dbo.promocion_detalle (id_promocion, id_producto, cantidad_min) "
+                    "VALUES (?, ?, ?);"
+                ),
+                (id_promocion, int(detalle["id_producto"]), cantidad_min),
+            )
+        )
     return sentencias
 
 
 def _crear_promocion(valores: dict[str, Any], detalle: dict[str, Any]) -> int:
     """Alta de promoción y de su detalle en una sola transacción."""
     _validar_porcentaje_promocion(valores.get("tipo"), valores.get("valor"))
-    columnas = ", ".join(CAMPOS["promociones"][campo] for campo in valores)
-    marcadores = ", ".join("?" for _ in valores)
-    insert_sql = f"INSERT INTO dbo.promocion ({columnas}) VALUES ({marcadores});"
-
-    def _run() -> int:
-        with legacy.get_db_cursor(commit=True) as (_, cur):
-            cur.execute(insert_sql, tuple(valores[c] for c in valores))
-            cur.execute("SELECT ISNULL(MAX(id_promocion),0) FROM dbo.promocion;")
-            fila = cur.fetchone()
-            if not fila or not fila[0]:
-                raise HTTPException(
-                    status_code=500, detail="No se pudo obtener el id de la promoción creada."
-                )
-            nuevo_id = int(fila[0])
+    try:
+        with db.sql_cursor(commit=True) as cur:
+            nuevo_id = _insertar(cur, "promociones", valores)
             for sql, params in _sentencias_detalle_promocion(nuevo_id, detalle):
                 cur.execute(sql, params)
             return nuevo_id
 
-    try:
-        return legacy.run_db_operation("crear_promocion", _run)
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
         _traducir_error_db(exc)
 
 
-def _editar_promocion(
-    cur: Any, id_promocion: int, datos: dict[str, Any]
-) -> None:
+def _editar_promocion(cur: Any, id_promocion: int, datos: dict[str, Any]) -> None:
     """Con la cabecera bloqueada, conserva el detalle omitido en ediciones parciales."""
     cur.execute("SELECT tipo, valor FROM dbo.promocion WHERE id_promocion=?;", (id_promocion,))
     actual = cur.fetchone()
     if actual:
-        _validar_porcentaje_promocion(
-            datos.get("tipo", actual[0]), datos.get("valor", actual[1])
-        )
+        _validar_porcentaje_promocion(datos.get("tipo", actual[0]), datos.get("valor", actual[1]))
     detalle = _detalle_actual_promocion(cur, id_promocion)
     detalle.update(_detalle_desde_datos(datos))
     _validar_detalle_promocion(detalle)
     asignaciones = [f"{CAMPOS['promociones'][campo]}=?" for campo in datos]
     asignaciones.append("actualizado_en=SYSDATETIME()")
-    update_sql = (
-        f"UPDATE dbo.promocion SET {', '.join(asignaciones)} WHERE id_promocion=?;"
-    )
+    update_sql = f"UPDATE dbo.promocion SET {', '.join(asignaciones)} WHERE id_promocion=?;"
     cur.execute(update_sql, (*(datos[c] for c in datos), id_promocion))
     for sql, params in _sentencias_detalle_promocion(id_promocion, detalle):
         cur.execute(sql, params)
@@ -1107,7 +1053,7 @@ def _editar_promocion(
 def crear_registro(
     entidad: str,
     payload: dict[str, Any],
-    _user: dict[str, Any] = Depends(require_catalogo_escritura),
+    _user: Annotated[dict[str, Any], Depends(require_catalogo_escritura)],
 ) -> dict[str, Any]:
     """Crea un registro en el catálogo indicado."""
     _config(entidad)
@@ -1119,11 +1065,13 @@ def crear_registro(
         registro_id = _crear_promocion(_preparar_alta(entidad, datos), detalle)
     else:
         valores = _preparar_alta(entidad, datos)
-        columnas = ", ".join(CAMPOS[entidad][campo] for campo in valores)
-        marcadores = ", ".join("?" for _ in valores)
-        sql = f"INSERT INTO {TABLAS[entidad]} ({columnas}) VALUES ({marcadores});"
-        _execute(sql, tuple(valores[campo] for campo in valores))
-        registro_id = _ultimo_id(entidad)
+        try:
+            with db.sql_cursor(commit=True) as cur:
+                if entidad == "empleados":
+                    _autorizar_empleado(cur, _user, cambios=valores)
+                registro_id = _insertar(cur, entidad, valores)
+        except (pyodbc.Error, RuntimeError) as exc:
+            _traducir_error_db(exc)
     respuesta: dict[str, Any] = {
         "ok": True,
         "entidad": entidad,
@@ -1140,13 +1088,12 @@ def editar_registro(
     entidad: str,
     id: int,
     payload: dict[str, Any],
-    _user: dict[str, Any] = Depends(require_catalogo_escritura),
+    _user: Annotated[dict[str, Any], Depends(require_catalogo_escritura)],
 ) -> dict[str, Any]:
     """Edita los campos enviados de un registro activo del catálogo."""
     _config(entidad)
     if not payload:
         raise HTTPException(status_code=400, detail="No se enviaron campos para actualizar.")
-    _exigir_no_modificar_dueno(entidad, id, _user)
 
     def _editar(cur: Any) -> list[str]:
         datos = _validar_payload(entidad, payload)
@@ -1162,13 +1109,15 @@ def editar_registro(
             _editar_promocion(cur, id, datos)
         else:
             if not datos:
-                raise HTTPException(status_code=400, detail="No hay campos válidos para actualizar.")
+                raise HTTPException(
+                    status_code=400, detail="No hay campos válidos para actualizar."
+                )
             asignaciones = [f"{CAMPOS[entidad][campo]}=?" for campo in datos]
             if entidad in ACTUALIZADO_EN:
                 asignaciones.append("actualizado_en=SYSDATETIME()")
-            # Cambiar la contraseña desde Catálogos también invalida los tokens
-            # emitidos antes del cambio, igual que /api/auth/password-reset.
-            if entidad == "empleados" and "password_hash" in datos:
+            if entidad == "empleados":
+                _autorizar_empleado(cur, _user, id, datos)
+                # También caducan las sesiones previas a un cambio de acceso.
                 asignaciones.append("password_actualizada_en=SYSUTCDATETIME()")
             cur.execute(
                 f"UPDATE {TABLAS[entidad]} SET {', '.join(asignaciones)} WHERE {ID_COLS[entidad]}=?;",
@@ -1176,7 +1125,7 @@ def editar_registro(
             )
         return avisos
 
-    avisos = _modificar_registro(entidad, id, _editar)
+    avisos = _modificar_registro(entidad, id, _editar, usuario=_user)
     respuesta: dict[str, Any] = {
         "ok": True,
         "entidad": entidad,
@@ -1190,14 +1139,13 @@ def editar_registro(
 
 @router.delete("/{entidad}/{id}")
 def dar_de_baja(
-    entidad: str,
-    id: int,
-    _user: dict[str, Any] = Depends(require_catalogo_escritura),
+    entidad: str, id: int, _user: Annotated[dict[str, Any], Depends(require_catalogo_escritura)]
 ) -> dict[str, Any]:
     """Baja lógica: eliminado=1, id_estatus=2 y activo/activa=0 cuando aplica."""
     _config(entidad)
-    _exigir_no_modificar_dueno(entidad, id, _user)
-    _modificar_registro(entidad, id, lambda cur: cur.execute(BAJA_SQL[entidad], (id,)))
+    _modificar_registro(
+        entidad, id, lambda cur: cur.execute(BAJA_SQL[entidad], (id,)), usuario=_user
+    )
     return json_safe(
         {
             "ok": True,

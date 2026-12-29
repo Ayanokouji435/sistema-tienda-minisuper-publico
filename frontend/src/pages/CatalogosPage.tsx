@@ -437,7 +437,7 @@ interface AccionTabla {
 }
 
 export function CatalogosPage() {
-  const { user } = useAuth()
+  const { user, logout } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const entidadValida = (valor: string | null): valor is string =>
     valor !== null && ENTIDADES.some((opcion) => opcion.valor === valor)
@@ -542,10 +542,23 @@ export function CatalogosPage() {
     [opcionesCategoria],
   )
 
-  const campos = useMemo<CampoForm[]>(
-    () => camposParaEntidad(entidad, modal?.tipo === 'crear', opcionesCategoria, opcionesProducto, opcionesProveedor),
-    [entidad, modal?.tipo, opcionesCategoria, opcionesProducto, opcionesProveedor],
-  )
+  const cambiaClaveDueno = entidad === 'empleados' && esDueno && modal?.tipo === 'editar' && modal.id === user?.id_empleado
+  const campos = useMemo<CampoForm[]>(() => {
+    if (cambiaClaveDueno) {
+      return [
+        { nombre: 'password_actual', etiqueta: 'Contraseña actual', tipo: 'password', requerido: true },
+        { nombre: 'password_nueva', etiqueta: 'Nueva contraseña', tipo: 'password', requerido: true },
+        { nombre: 'confirmar', etiqueta: 'Confirmar contraseña', tipo: 'password', requerido: true },
+      ]
+    }
+    const campos = camposParaEntidad(entidad, modal?.tipo === 'crear', opcionesCategoria, opcionesProducto, opcionesProveedor)
+    if (entidad !== 'empleados' || esDueno) return campos
+    return campos
+      .filter(({ nombre }) => !nombre.startsWith('puede_') || (nombre !== 'puede_gestionar_empleados' && tienePermiso(user, nombre)))
+      .map((campo) => campo.nombre === 'rol' && user?.rol !== 'SUPERVISOR'
+        ? { ...campo, opciones: campo.opciones?.filter(({ valor }) => valor !== 'SUPERVISOR') }
+        : campo)
+  }, [entidad, modal?.tipo, opcionesCategoria, opcionesProducto, opcionesProveedor, cambiaClaveDueno, esDueno, user])
 
   const valoresIniciales = useMemo<ValoresForm>(() => {
     const base: ValoresForm = {}
@@ -577,7 +590,7 @@ export function CatalogosPage() {
       }
       if (entidad === 'empleados') base.rol = 'CAJERO'
     }
-    if (modal?.tipo !== 'editar' || !data) return base
+    if (modal?.tipo !== 'editar' || !data || cambiaClaveDueno) return base
 
     const registro: Record<string, CellValue> = {}
     data.columns.forEach((columna, indice) => {
@@ -601,7 +614,7 @@ export function CatalogosPage() {
       if (campo.nombre === 'cantidad_min' && base[campo.nombre] === '') base[campo.nombre] = 1
     }
     return base
-  }, [campos, data, modal, idCategoriaPorNombre, entidad])
+  }, [campos, data, modal, idCategoriaPorNombre, entidad, cambiaClaveDueno])
 
   const idDeFila = (fila: CellValue[] | null, datos: TableData | null = data): number | null => {
     if (!fila || !datos) return null
@@ -696,6 +709,15 @@ export function CatalogosPage() {
   const aceptarPicker = (fila: CellValue[]) => {
     const id = idDeFila(fila)
     if (id === null) return
+    if (entidad === 'empleados' && data) {
+      const esTitular = fila[data.columns.indexOf('rol')] === 'DUENO'
+      const propio = id === user?.id_empleado
+      if ((esTitular || propio) && !(propio && esDueno && picker === 'editar')) {
+        setPicker(null)
+        setError('Esta cuenta está protegida.')
+        return
+      }
+    }
     switch (picker) {
       case 'editar':
         abrirEditarDesde(fila)
@@ -722,6 +744,11 @@ export function CatalogosPage() {
     if (!modal) return
     setError('')
     setMensaje('')
+    if (cambiaClaveDueno) {
+      await client.post('/api/auth/password-reset', { usuario: user?.usuario, ...valores })
+      await logout()
+      return
+    }
     if (entidad === 'empleados') {
       const pwd = String(valores.password ?? '')
       const usuario = String(valores.usuario ?? '').trim()
@@ -783,8 +810,8 @@ export function CatalogosPage() {
       subtitulo="Administra la información base de la tienda"
       acciones={
         <div className="flex flex-wrap items-center gap-2">
-          {data && (
-            <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => descargarCsv(data, `catalogo_${entidad}`)}>
+          {datosTabla && (
+            <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => descargarCsv(datosTabla, `catalogo_${entidad}`)}>
               <Download className="h-4 w-4" /> Exportar CSV
             </button>
           )}
@@ -870,8 +897,8 @@ export function CatalogosPage() {
       {modal && (
         <FormModal
           key={modal.clave}
-          titulo={modal.tipo === 'crear' ? `Nuevo registro de ${ENTIDADES.find((opcion) => opcion.valor === entidad)?.texto.toLowerCase() ?? entidad}` : `Editar registro #${modal.id}`}
-          descripcion={modal.tipo === 'crear' ? 'Completa los datos y guarda para dar de alta el registro.' : 'Modifica los campos necesarios y guarda los cambios.'}
+          titulo={cambiaClaveDueno ? 'Cambiar mi contraseña' : modal.tipo === 'crear' ? `Nuevo registro de ${ENTIDADES.find((opcion) => opcion.valor === entidad)?.texto.toLowerCase() ?? entidad}` : `Editar registro #${modal.id}`}
+          descripcion={cambiaClaveDueno ? 'Vuelve a iniciar sesión después del cambio.' : modal.tipo === 'crear' ? 'Completa los datos y guarda para dar de alta el registro.' : 'Modifica los campos necesarios y guarda los cambios.'}
           campos={campos}
           valoresIniciales={valoresIniciales}
           textoGuardar={modal.tipo === 'crear' ? 'Crear' : 'Guardar cambios'}

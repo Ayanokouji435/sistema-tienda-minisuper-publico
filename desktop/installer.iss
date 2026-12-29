@@ -1,9 +1,12 @@
-#define Version "1.0.1"
+#define Version "1.0.2"
 
 [Setup]
 AppId=MiniSuper.Desktop
 AppName=Mini Super
 AppVersion={#Version}
+VersionInfoVersion={#Version}.0
+VersionInfoProductVersion={#Version}.0
+VersionInfoProductTextVersion={#Version}
 DefaultDirName={localappdata}\Programs\Mini Super
 DefaultGroupName=Mini Super
 DisableProgramGroupPage=yes
@@ -31,12 +34,18 @@ Name: "{userdesktop}\Mini Super"; Filename: "{app}\MiniSuper.exe"; WorkingDir: "
 Name: "{userprograms}\Mini Super"; Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; AppUserModelID: "MiniSuper.Desktop"
 
 [Run]
-Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; Description: "Abrir Mini Super y preparar la base de datos"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MiniSuper.exe"; Parameters: "--configurar"; WorkingDir: "{app}"; StatusMsg: "Configura tu tienda y crea la cuenta del dueño en la ventana de Mini Super."; Flags: waituntilterminated skipifsilent; Check: FaltaConfigurar
+Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; Description: "Abrir Mini Super"; Flags: nowait postinstall skipifsilent
 
 [Messages]
-FinishedLabel=Mini Super se instaló en la carpeta elegida. Puedes abrirlo desde el Escritorio o Inicio. Para anclarlo, busca Mini Super en Inicio y selecciona «Anclar a la barra de tareas».
+FinishedLabel=Mini Super ya está instalado. Si dejaste pendiente la configuración, podrás continuar al abrirlo desde el Escritorio o Inicio. El dueño puede cambiar el nombre y los logotipos desde Identidad de la tienda.
 
 [Code]
+function FaltaConfigurar: Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{localappdata}\MiniSuper\Datos\configurado-0005'));
+end;
+
 function DetectWebView(Root: Integer): Boolean;
 var
   Version: String;

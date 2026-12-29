@@ -62,6 +62,9 @@ const PRETTY_HEADERS: Record<string, string> = {
   total_sistema: 'Total sistema',
   total_fisico: 'Total físico',
   folio: 'N°',
+  _id_venta_real: 'Folio de venta',
+  _id_compra_real: 'Folio de compra',
+  precio: 'Precio',
 }
 
 /** Traducciones de valores técnicos a etiquetas legibles. */
@@ -162,7 +165,7 @@ export function formatearCantidad(value: unknown, unidad?: unknown): string {
   if (unidadL === 'granel') {
     const gramos = Math.round(seguro)
     if (gramos >= 1000 && gramos % 1000 === 0) return `${gramos / 1000} kg`
-    if (gramos >= 1000) return `${formatCompactNumber(gramos / 1000)} kg`
+    if (gramos >= 1000) return `${gramos / 1000} kg`
     return `${gramos.toLocaleString('es-MX')} g`
   }
   if (UNIDADES_DECIMALES.has(unidadL)) return formatCompactNumber(seguro)
@@ -270,7 +273,7 @@ export function descargarCsv(data: TableData, nombre: string): void {
   // Los saltos de línea se reemplazan por espacios antes de exportar.
   const escapar = (valor: unknown) => {
     const texto = sanitizarFormulaCsv(
-      String(valor ?? '').replace(/\r?\n/g, ' '),
+      String(valor ?? '').replace(/\r\n?|\n/g, ' '),
     ).replace(/"/g, '""')
     return `"${texto}"`
   }
@@ -287,10 +290,14 @@ export function descargarCsv(data: TableData, nombre: string): void {
   ]
 
   const blob = new Blob([`\ufeff${lineas.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' })
+  descargarBlob(blob, `${nombre}.csv`)
+}
+
+export function descargarBlob(blob: Blob, nombre: string): void {
   const url = URL.createObjectURL(blob)
   const enlace = document.createElement('a')
   enlace.href = url
-  enlace.download = `${nombre}.csv`
+  enlace.download = nombre
   enlace.style.display = 'none'
   document.body.appendChild(enlace)
   enlace.click()

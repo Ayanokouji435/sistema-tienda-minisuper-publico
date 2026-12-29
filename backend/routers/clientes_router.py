@@ -1,21 +1,22 @@
 """Historial de compras de un cliente (reglas del modulo legado).
 
-La consulta replica ``Historial Cliente`` de ``poe_final_2.2.py``: fecha y hora
+La consulta devuelve fecha y hora
 separadas con CONVERT, pago/cambio con CASE para EFECTIVO y el nombre del
 empleado. La columna ``_id_venta_real`` se conserva para que el front pueda
 abrir el ticket de la venta seleccionada.
 """
+
 from __future__ import annotations
 
 import logging
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, HTTPException, status
 
-from ..auth import require_admin
+from .. import db
+from ..auth import Administrador
 from ..errors import mensaje_bd_seguro
-from ..legacy import legacy
 from ..utils import table_payload
 
 logger = logging.getLogger(__name__)
@@ -50,10 +51,7 @@ HISTORIAL_CLIENTE_SQL = """
 
 @router.get("/api/clientes/{id_cliente}/historial")
 def historial_cliente(
-    id_cliente: int,
-    desde: date | None = None,
-    hasta: date | None = None,
-    _user: dict[str, Any] = Depends(require_admin),
+    id_cliente: int, _user: Administrador, desde: date | None = None, hasta: date | None = None
 ) -> dict[str, Any]:
     """Ventas registradas para un cliente, con fecha/hora separadas y su ticket.
 
@@ -86,8 +84,8 @@ def historial_cliente(
             "    " + "\n    ".join(filtros) + "\n    ORDER BY v.fecha DESC;",
         )
     try:
-        cols, rows = legacy.db_fetchall(sql, tuple(params))
-    except Exception as exc:  # noqa: BLE001 - errores de pyodbc muy variados
+        cols, rows = db.fetchall(sql, tuple(params))
+    except Exception as exc:
         logger.exception("No se pudo consultar el historial del cliente")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

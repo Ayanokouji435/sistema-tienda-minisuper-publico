@@ -1,6 +1,6 @@
-# Avisos de software de terceros — Mini Super v0.1.0
+# Avisos de software de terceros — Mini Super v1.0.2
 
-- **Producto:** Mini Super v0.1.0.
+- **Producto:** Mini Super v1.0.2.
 - **Fecha del inventario:** 2026-11-23.
 - **Ámbito:** bundle web (frontend, contenido servido desde `frontend/dist/`) y bundle de escritorio, en lo que respecta a las dependencias declaradas en el bloqueo de dependencias del frontend.
 - **Fuente del inventario:** `frontend/package-lock.json`. Los recuentos, identificadores SPDX y paquetes citados se obtuvieron de dicho archivo, que no ha sido regenerado ni modificado para elaborar este documento.
@@ -16,9 +16,9 @@ Los siguientes elementos son creaciones originales del negocio **Mini Super Doñ
 | `2.png` | `frontend/public/2.png` | Logotipo principal. Es un archivo JPEG real (cabecera `FF D8 FF E0`) de 65.483 bytes, pese a la extensión `.png`. | Todos los derechos reservados. |
 | `icono.svg` | `frontend/public/icono.svg` | Icono vectorial del negocio. | Todos los derechos reservados. |
 | `favicon.svg` | `frontend/public/favicon.svg` | Favicon vectorial del negocio. | Todos los derechos reservados. |
-| `poe_final_2.2.py` | `./poe_final_2.2.py` | Código propio del titular, sin licencia de terceros asociada. | Todos los derechos reservados. |
+| Lógica de la tienda e interfaz clásica | `backend/`, `desktop/qt/` | Código propio del titular, sin licencia de terceros asociada. | Todos los derechos reservados. |
 
-**No se concede licencia de reproducción, distribución, modificación ni uso sobre los logotipos `2.png`, `icono.svg` y `favicon.svg`.** Su empleo queda limitado a la identidad visual del producto Mini Super. `poe_final_2.2.py` se menciona únicamente para dejar constancia de su autoría; no está sujeto a obligaciones de atribución de terceros.
+**No se concede licencia de reproducción, distribución, modificación ni uso sobre los logotipos `2.png`, `icono.svg` y `favicon.svg`.** Su empleo queda limitado a la identidad visual del producto Mini Super. El código propio de la tienda no está sujeto a obligaciones de atribución de terceros.
 
 ## 2. Resumen de licencias del lockfile
 

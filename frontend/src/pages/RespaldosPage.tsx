@@ -72,7 +72,7 @@ function nombreArchivo(ruta: string): string {
 }
 
 export function RespaldosPage() {
-  const { user } = useAuth()
+  const { user, logout } = useAuth()
   const esAdmin = user?.rol === 'DUENO'
   const { data, error, loading, reload } = useApi<RespaldoResponse>('/api/respaldos')
   const carpeta = useApi<CarpetaResponse>('/api/respaldos/carpeta')
@@ -129,7 +129,10 @@ export function RespaldosPage() {
       if (accion === 'crear' || accion === 'abrir') {
         actualizar()
       }
-      if (accion === 'restaurar') setPassword('')
+      if (accion === 'restaurar') {
+        setPassword('')
+        await logout()
+      }
     } catch (err: unknown) {
       setErrorAccion(errorMessage(err))
     } finally {

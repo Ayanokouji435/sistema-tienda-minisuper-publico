@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import client, { errorMessage } from './client'
+import { useAuthOpcional } from '../auth/AuthContext'
 
 interface ApiState<T> {
   data: T | null
@@ -16,30 +17,44 @@ interface ApiState<T> {
  * los datos de la consulta vigente ni disparar un error espurio al desmontar.
  */
 export function useApi<T>(url: string | null): ApiState<T> {
+  const sinConexion = useAuthOpcional()?.bdConectada === false
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(Boolean(url))
   const [version, setVersion] = useState(0)
+  const ultimaLectura = useRef<string | null>(null)
 
   const reload = useCallback(() => setVersion((value) => value + 1), [])
 
   useEffect(() => {
     if (!url) {
+      ultimaLectura.current = null
       setLoading(false)
       setData(null)
       setError('')
       return
     }
 
+    // Sólo se reanudan lecturas. Un pago o un movimiento jamás se reenvía.
+    if (sinConexion) {
+      if (ultimaLectura.current !== url) {
+        setData(null)
+        setLoading(true)
+      }
+      return
+    }
     const controlador = new AbortController()
     let vigente = true
-    setLoading(true)
+    if (ultimaLectura.current !== url) setLoading(true)
     setError('')
 
     client
       .get<T>(url, { signal: controlador.signal })
       .then((respuesta) => {
-        if (vigente) setData(respuesta.data)
+        if (vigente) {
+          ultimaLectura.current = url
+          setData(respuesta.data)
+        }
       })
       .catch((err: unknown) => {
         // AbortError / CanceledError es el desenlace normal de una petición
@@ -55,7 +70,7 @@ export function useApi<T>(url: string | null): ApiState<T> {
       vigente = false
       controlador.abort()
     }
-  }, [url, version])
+  }, [url, version, sinConexion])
 
   return { data, error, loading, reload }
 }

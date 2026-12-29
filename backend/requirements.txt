@@ -1,7 +1,6 @@
 fastapi>=0.115
 uvicorn[standard]>=0.30
 PyJWT>=2.8
-# Dependencias que exige el puente al modulo legado (backend/legacy.py)
 bcrypt>=4.0
 pyodbc>=5.0
 openpyxl>=3.1

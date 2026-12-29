@@ -1,17 +1,21 @@
 """Autenticacion JWT respaldada por el estado y permisos actuales de la BD."""
+
 from __future__ import annotations
 
 import logging
 import os
 import secrets
 import subprocess
-from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Annotated, Any
 
 import jwt
 from fastapi import Cookie, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
+
+from . import permisos
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +94,8 @@ JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "480"))
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 
-def create_access_token(user: dict[str, Any]) -> str:
-    now = datetime.now(timezone.utc)
+def create_access_token(user: dict[str, Any], *, inicio: datetime | None = None) -> str:
+    now = inicio or datetime.now(UTC)
     payload = {
         "sub": str(user["id_empleado"]),
         "usuario": user["usuario"],
@@ -107,8 +111,8 @@ def create_access_token(user: dict[str, Any]) -> str:
 
 
 def get_current_user(
-    token: str | None = Depends(oauth2_scheme),
-    cookie_token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+    token: Annotated[str | None, Depends(oauth2_scheme)],
+    cookie_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
 ) -> dict[str, Any]:
     """Valida Bearer o la cookie HttpOnly de la sesion de escritorio.
 
@@ -123,45 +127,38 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            JWT_SECRET,
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["sub", "iat", "exp"]},
+        )
         id_empleado = int(payload["sub"])
-    except (jwt.PyJWTError, KeyError, TypeError, ValueError) as exc:
+        if id_empleado <= 0 or id_empleado > 2147483647:
+            raise ValueError("Identificador de empleado inválido")
+    except (jwt.PyJWTError, KeyError, TypeError, ValueError, OverflowError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token invalido o expirado",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
-    # Import local para evitar acoplar el modulo JWT al arranque del puente legado.
-    from .legacy import legacy
-
-    fila = legacy.db_fetchone(
-        """SELECT id_empleado, nombre, usuario, rol,
-                  ISNULL(puede_ver_productos,0), ISNULL(puede_ver_stock,0),
-                  ISNULL(puede_ver_ventas,0), ISNULL(puede_crear_ventas,0),
-                  ISNULL(puede_crear_compras,0), ISNULL(puede_editar_inventario,0),
-                  ISNULL(puede_gestionar_promociones,0), ISNULL(puede_gestionar_empleados,0),
-                  ISNULL(puede_gestionar_categorias,0), ISNULL(puede_ajustar_inventario,0),
-                  ISNULL(puede_exportar_reportes,0), ISNULL(id_estatus,1),
-                  ISNULL(eliminado,0), password_actualizada_en
-           FROM dbo.empleado WHERE id_empleado=?;""",
-        (id_empleado,),
-    )
-    if not fila or int(fila[15] or 0) != 1 or bool(fila[16]):
+    usuario = permisos.cuenta(id_empleado)
+    if not usuario:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuario inexistente o inactivo",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    actualizada = fila[17]
+    actualizada = usuario.pop("password_actualizada_en")
     if actualizada is not None:
         emitido = payload.get("iat")
         try:
-            instante_emision = datetime.fromtimestamp(float(emitido), timezone.utc)
+            instante_emision = datetime.fromtimestamp(float(emitido), UTC)
             instante_cambio = actualizada
             if instante_cambio.tzinfo is None:
-                instante_cambio = instante_cambio.replace(tzinfo=timezone.utc)
+                instante_cambio = instante_cambio.replace(tzinfo=UTC)
             if instante_emision < instante_cambio:
                 raise ValueError("Token anterior al cambio de contrasena")
         except (TypeError, ValueError, OverflowError, OSError) as exc:
@@ -171,60 +168,35 @@ def get_current_user(
                 headers={"WWW-Authenticate": "Bearer"},
             ) from exc
 
-    permisos = {
-        "puede_ver_productos": bool(fila[4]),
-        "puede_ver_stock": bool(fila[5]),
-        "puede_ver_ventas": bool(fila[6]),
-        "puede_crear_ventas": bool(fila[7]),
-        "puede_crear_compras": bool(fila[8]),
-        "puede_editar_inventario": bool(fila[9]),
-        "puede_gestionar_promociones": bool(fila[10]),
-        "puede_gestionar_empleados": bool(fila[11]),
-        "puede_gestionar_categorias": bool(fila[12]),
-        "puede_ajustar_inventario": bool(fila[13]),
-        "puede_exportar_reportes": bool(fila[14]),
-    }
-    return {
-        "id_empleado": int(fila[0]),
-        "nombre": str(fila[1] or ""),
-        "usuario": str(fila[2]),
-        "rol": str(fila[3]).strip().upper(),
-        **permisos,
-        "permisos": permisos,
-    }
+    usuario["permisos"] = {campo: usuario[campo] for campo in permisos.CAMPOS}
+    return usuario
 
 
-def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    if str(user.get("rol", "")).upper() != "DUENO":
+UsuarioActual = Annotated[dict[str, Any], Depends(get_current_user)]
+
+
+def require_admin(user: UsuarioActual) -> dict[str, Any]:
+    if not permisos.permitido(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Se requiere rol DUENO")
     return user
 
 
+Administrador = Annotated[dict[str, Any], Depends(require_admin)]
+
+
 def require_permission(permiso: str) -> Callable[..., dict[str, Any]]:
-    def dependency(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        if str(user.get("rol", "")).upper() == "DUENO":
-            return user
-        permisos = user.get("permisos", {})
-        if not isinstance(permisos, dict):
-            permisos = {}
-        if not permisos.get(permiso) and not user.get(permiso):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permiso requerido: {permiso}")
-        return user
-    return dependency
+    return require_any_permission(permiso)
 
 
 def require_any_permission(*permisos_requeridos: str) -> Callable[..., dict[str, Any]]:
     """Exige al menos uno de los permisos; el DUENO siempre pasa."""
-    def dependency(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        if str(user.get("rol", "")).upper() == "DUENO":
-            return user
-        permisos = user.get("permisos", {})
-        if not isinstance(permisos, dict):
-            permisos = {}
-        if any(permisos.get(p) or user.get(p) for p in permisos_requeridos):
+
+    def dependency(user: UsuarioActual) -> dict[str, Any]:
+        if permisos.permitido(user, *permisos_requeridos):
             return user
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permiso requerido: " + " o ".join(permisos_requeridos),
         )
+
     return dependency

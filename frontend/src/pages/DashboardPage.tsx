@@ -32,8 +32,8 @@ interface DashboardData {
   total_hoy?: number
   comparativa_pct?: number
   ventas_hoy?: number
-  stock_bajo: number
-  agotados: number
+  stock_bajo?: number
+  agotados?: number
   ult_cols?: string[]
   ult_rows?: (string | number | boolean | null)[][]
   top_cols?: string[]
@@ -112,9 +112,11 @@ export function DashboardPage() {
                   <CircleDollarSign className="h-4 w-4 shrink-0" /> Ir a ventas
                 </Link>
               )}
-              <Link to="/inventario" className="btn min-w-0 border border-white/30 text-white hover:bg-white/10">
-                <Boxes className="h-4 w-4 shrink-0" /> Ver inventario
-              </Link>
+              {data.stock_bajo !== undefined && (
+                <Link to="/inventario" className="btn min-w-0 border border-white/30 text-white hover:bg-white/10">
+                  <Boxes className="h-4 w-4 shrink-0" /> Ver inventario
+                </Link>
+              )}
               {esDueno && (
                 <Link to="/reportes" className="btn min-w-0 border border-white/30 text-white hover:bg-white/10">
                   <TrendingUp className="h-4 w-4 shrink-0" /> Reportes
@@ -154,12 +156,16 @@ export function DashboardPage() {
             </Link>
           </>
         )}
-        <Link to="/inventario?tab=productos&stock=LOW" className="block" aria-label="Ver inventario con stock bajo">
-          <KpiCard titulo="Stock bajo" valor={numero(data.stock_bajo)} icono={Boxes} tono="amber" pie="productos por reponer" />
-        </Link>
-        <Link to="/inventario?tab=productos&stock=OUT" className="block" aria-label="Ver productos agotados">
-          <KpiCard titulo="Agotados" valor={numero(data.agotados)} icono={Ban} tono="rose" pie="sin existencias" />
-        </Link>
+        {data.stock_bajo !== undefined && data.agotados !== undefined && (
+          <>
+            <Link to="/inventario?tab=productos&stock=LOW" className="block" aria-label="Ver inventario con stock bajo">
+              <KpiCard titulo="Stock bajo" valor={numero(data.stock_bajo)} icono={Boxes} tono="amber" pie="productos por reponer" />
+            </Link>
+            <Link to="/inventario?tab=productos&stock=OUT" className="block" aria-label="Ver productos agotados">
+              <KpiCard titulo="Agotados" valor={numero(data.agotados)} icono={Ban} tono="rose" pie="sin existencias" />
+            </Link>
+          </>
+        )}
       </div>
 
       {accesoFinanciero && (

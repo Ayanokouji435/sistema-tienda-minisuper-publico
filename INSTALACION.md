@@ -12,8 +12,9 @@ dueño de la tienda.
 
 1. Descarga [MiniSuper-Instalador.exe](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe). Requiere Windows x64, virtualización para WSL 2 e internet para la primera instalación.
 2. Ejecuta el instalador y elige dónde guardar la aplicación. La ruta predeterminada es `%LOCALAPPDATA%\Programs\Mini Super`. El progreso muestra la instalación de componentes y la copia de la aplicación. Si Windows pide reiniciar para configurar WSL 2, vuelve a ejecutar el instalador al regresar.
-3. Abre **Mini Super** desde el Escritorio o el menú Inicio. La carpeta elegida contiene `MiniSuper.exe` y los archivos que necesita. El asistente del primer arranque inicia Docker Desktop, descarga SQL Server Express, crea el esquema, aplica las migraciones y solicita usuario y contraseña del dueño. Si Docker solicita aceptar sus términos o completar la configuración, hazlo en su ventana y reintenta en Mini Super.
-4. Para anclar la aplicación, busca **Mini Super** en Inicio, haz clic derecho y selecciona **Anclar a la barra de tareas**. Puedes abrir con doble clic el acceso del Escritorio y con un clic el icono anclado.
+3. En una tienda nueva, el instalador prepara Docker Desktop y SQL Server Express y abre **Personaliza tu tienda**. Escribe el nombre, añade un subtítulo opcional y elige un logo PNG, JPG o WebP de hasta 2 MB. El logo principal aparece en el menú y los tickets. Puedes elegir un segundo logo para el acceso, los PDF y el resumen de Excel. Si solo eliges el principal, se usa en ambos lugares.
+4. Pulsa **Continuar** y crea la cuenta del dueño con su nombre, usuario y contraseña. Pulsa **Guardar y terminar**. Si cierras el asistente antes de terminar o instalas en modo silencioso, podrás completarlo al abrir Mini Super. Las actualizaciones conservan la cuenta y la identidad de la tienda.
+5. Para anclar la aplicación, busca **Mini Super** en Inicio, haz clic derecho y selecciona **Anclar a la barra de tareas**. Puedes abrir con doble clic el acceso del Escritorio y con un clic el icono anclado.
 
 La configuración local, facturas y respaldos se guardan bajo `%LOCALAPPDATA%\MiniSuper\Datos`. SQL Server guarda las tablas en el volumen de Docker `minisuper-instalado_sqlserver_data` y escucha en `127.0.0.1:14339`. En cada apertura se comprueba Docker y se inicia SQL Server si hace falta.
 
@@ -134,8 +135,7 @@ Esquema creado. Ahora aplica las migraciones con scripts/migrar.py.
 
 ## 5. Aplicar las migraciones
 
-Las migraciones agregan columnas y tablas de seguridad que el código nuevo
-necesita (sesiones, auditoría, bloqueo de intentos, integridad de ventas).
+Las migraciones preparan las sesiones, la auditoría, las facturas y el registro de movimientos de inventario. Ejecuta este paso antes de abrir la nueva versión. Si aún no tienes el entorno de Python, completa primero el apartado 6.1.
 
 ```powershell
 .venv\Scripts\python.exe scripts\migrar.py --db Gestion_completa_2 --allow-prod --confirmar Gestion_completa_2
@@ -148,7 +148,7 @@ UP 0001_auth_seguridad
 UP 0002_ventas_integridad
 UP 0003_seguridad_operativa
 UP 0004_factura_ruta_larga
-Base al dia.
+UP 0005_operaciones
 ```
 
 `--allow-prod` y `--confirmar` son obligatorios porque el nombre no termina en
@@ -326,7 +326,7 @@ Abre **Terminal → Run Task** y elige una tarea:
 | `01 Levantar SQL Server` | `docker compose up -d --wait sqlserver` |
 | `02 Crear esquema` | Crea la base y tablas (solo esquema) |
 | `03 Instalar dependencias Python` | Crea `.venv` e instala requisitos |
-| `04 Aplicar migraciones` | Aplica `0001`–`0004` |
+| `04 Aplicar migraciones` | Aplica `0001`–`0005` |
 | `05 Instalar dependencias Frontend` | `npm install` |
 | `06 Crear primer DUENO` | Pide usuario y contraseña |
 | `07 Compilar interfaz` | `npm run build` |
@@ -340,7 +340,7 @@ Abre **Terminal → Run Task** y elige una tarea:
 - [ ] `.env` creado, con `DB_PASS` y `JWT_SECRET` propios.
 - [ ] `docker compose up -d --wait sqlserver` termina sin error.
 - [ ] `docker compose run --rm sql-init` crea el esquema.
-- [ ] `scripts\migrar.py` muestra las cuatro migraciones.
+- [ ] `scripts\migrar.py` muestra las cinco migraciones en una instalación nueva.
 - [ ] Dependencias de Python y Node instaladas.
 - [ ] `frontend/dist` existe.
 - [ ] `scripts\crear_dueno.py` creó el dueño.
