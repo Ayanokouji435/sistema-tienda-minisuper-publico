@@ -93,7 +93,7 @@ export function RegisterPage() {
         <div className="login-orb retrasado -bottom-32 -left-20 h-96 w-96 bg-sky-400/25" />
         <div className="relative flex items-center gap-3">
           <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-white/10 ring-1 ring-white/20 backdrop-blur">
-            <img src={rutaLogo(marca.logo_principal)} alt="" className="h-10 w-10 object-contain" />
+            {marca.logo_principal && <img src={rutaLogo(marca.logo_principal)} alt="" className="h-11 w-11 shrink-0 object-contain" />}
           </div>
           <div className="min-w-0">
             <p className="break-words font-bold">{marca.nombre}</p>

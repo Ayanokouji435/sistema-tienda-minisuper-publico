@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 from PyQt5.QtCore import QDate, QSize, Qt
-from PyQt5.QtGui import QColor, QImage, QPainter, QPixmap
-from PyQt5.QtSvg import QSvgRenderer
+from PyQt5.QtGui import QColor, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -36,6 +34,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from backend.branding import leer_marca
 from backend.formatos import (
     format_qty_value,
     format_table_cell_value,
@@ -43,84 +42,17 @@ from backend.formatos import (
     pretty_cols,
 )
 from desktop.qt.dialogos import show_warn
-from desktop.qt.estilos import DARK_BORDER, DARK_FIELD, DARK_TEXT, PAGE_TITLE_STYLE
+from desktop.qt.estilos import DARK_TEXT, PAGE_TITLE_STYLE
 
 logger = logging.getLogger(__name__)
 
-APP_TITLE = "Mini Super Doña Delfi Y Don Martin"
-
-LOGO_FILENAME = "icono.svg"
-
-_LOGO_PIXMAP_CACHE: QPixmap | None = None
-
-_BLENDED_LOGO_CACHE: dict[str, QPixmap] = {}
-
-
-def resolve_logo_path() -> str | None:
-    logo = Path(__file__).resolve().parents[2] / LOGO_FILENAME
-    return str(logo) if logo.is_file() else None
-
-
-def _render_svg_pixmap(path: str, size: int = 1024) -> QPixmap | None:
-    """Renderiza un archivo SVG como QPixmap de tamaño fijo usando QSvgRenderer."""
-    try:
-        renderer = QSvgRenderer(path)
-        if not renderer.isValid():
-            return None
-        pix = QPixmap(size, size)
-        pix.fill(Qt.transparent)
-        painter = QPainter(pix)
-        renderer.render(painter)
-        painter.end()
-        return pix if not pix.isNull() else None
-    except Exception:
-        logger.exception("No se pudo renderizar SVG: %s", path)
-        return None
+APP_TITLE = leer_marca().titulo
 
 
 def _get_logo_pixmap() -> QPixmap | None:
-    """Carga el logotipo como QPixmap y lo mantiene en caché para mejorar el rendimiento."""
-    global _LOGO_PIXMAP_CACHE
-    if _LOGO_PIXMAP_CACHE is not None and not _LOGO_PIXMAP_CACHE.isNull():
-        return _LOGO_PIXMAP_CACHE
-    logo_path = resolve_logo_path()
-    if not logo_path:
-        return None
-    if logo_path.lower().endswith(".svg"):
-        pix = _render_svg_pixmap(logo_path)
-    else:
-        pix = QPixmap(logo_path)
-    if pix is None or pix.isNull():
-        return None
-    _LOGO_PIXMAP_CACHE = pix
-    return _LOGO_PIXMAP_CACHE
-
-
-def _blend_logo_background(pixmap: QPixmap, tolerance: int = 28) -> QPixmap:
-    """Fusiona el fondo del logotipo con el color del tema para que la imagen se vea integrada en la interfaz."""
-    if pixmap.isNull():
-        return pixmap
-    cache_key = f"{pixmap.cacheKey()}::{tolerance}::{DARK_FIELD}"
-    cached = _BLENDED_LOGO_CACHE.get(cache_key)
-    if cached is not None and not cached.isNull():
-        return cached
-    image = pixmap.toImage().convertToFormat(QImage.Format_ARGB32)
-    bg = QColor(DARK_FIELD)
-    for y in range(image.height()):
-        for x in range(image.width()):
-            pixel = image.pixelColor(x, y)
-            if pixel.alpha() == 0:
-                continue
-            if (
-                abs(pixel.red() - bg.red()) <= tolerance
-                and abs(pixel.green() - bg.green()) <= tolerance
-                and abs(pixel.blue() - bg.blue()) <= tolerance
-            ):
-                pixel.setAlpha(0)
-                image.setPixelColor(x, y, pixel)
-    blended = QPixmap.fromImage(image)
-    _BLENDED_LOGO_CACHE[cache_key] = blended
-    return blended
+    datos = leer_marca().principal
+    imagen = QPixmap()
+    return imagen if datos and imagen.loadFromData(datos, "PNG") else None
 
 
 def build_logo_label(height: int = 160, width: int | None = None, center: bool = True) -> QLabel:
@@ -132,7 +64,6 @@ def build_logo_label(height: int = 160, width: int | None = None, center: bool =
         lbl.setAlignment(Qt.AlignCenter)
     pix = _get_logo_pixmap()
     if pix and not pix.isNull():
-        pix = _blend_logo_background(pix)
         if width:
             scaled = pix.scaled(width, height, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         else:
@@ -140,11 +71,7 @@ def build_logo_label(height: int = 160, width: int | None = None, center: bool =
         lbl.setPixmap(scaled)
         lbl.setMinimumHeight(height)
         return lbl
-    lbl.setText("LOGO")
-    lbl.setMinimumHeight(height)
-    lbl.setStyleSheet(
-        f"font-size:14px; font-weight:700; color:{DARK_TEXT}; border:1px dashed {DARK_BORDER}; border-radius:10px; padding:10px;"
-    )
+    lbl.hide()
     return lbl
 
 

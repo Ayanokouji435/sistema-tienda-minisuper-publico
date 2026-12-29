@@ -39,7 +39,7 @@ _DOCS_ACTIVOS = (os.getenv("ENABLE_API_DOCS") or "").strip().lower() in {"1", "t
 app = FastAPI(
     title="Sistema Tienda API",
     description="API de la migracion de interfaz a React",
-    version="1.0.2",
+    version="1.0.3",
     lifespan=lifespan,
     # Swagger y OpenAPI no se publican en la instalacion de escritorio.
     docs_url="/docs" if _DOCS_ACTIVOS else None,

@@ -16,6 +16,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Request,
     Response,
     UploadFile,
     status,
@@ -40,6 +41,21 @@ identidad_router = APIRouter(prefix="/api/identidad", tags=["identidad"])
 # La clave es la PK VARCHAR(100) de dbo.app_config, así que se limita su forma.
 CLAVE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,99}$")
 VALOR_MAX_LEN = 2000
+
+
+@router.get("/actualizaciones/estado")
+def estado_actualizacion(request: Request, user: Administrador) -> dict[str, str | None]:
+    gestor = getattr(request.app.state, "actualizador", None)
+    nueva = gestor.disponible if gestor else None
+    return {"actual": request.app.version, "disponible": nueva.version if nueva else None}
+
+
+@router.post("/actualizaciones/instalar")
+def instalar_actualizacion(request: Request, user: Administrador, version: str) -> dict[str, bool]:
+    gestor = getattr(request.app.state, "actualizador", None)
+    if not gestor or not gestor.solicitar(version):
+        raise HTTPException(status_code=409, detail="La actualización ya no está disponible.")
+    return {"ok": True}
 
 
 @identidad_router.get("")

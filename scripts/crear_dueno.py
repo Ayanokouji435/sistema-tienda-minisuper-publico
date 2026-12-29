@@ -20,13 +20,19 @@ import os
 import re
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import bcrypt
 import pyodbc
 from dotenv import load_dotenv
 
-ROOT = Path(__file__).resolve().parent.parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.roles import CAMPOS, ROLES_PREDEFINIDOS
+
+ROOT = Path(__file__).resolve().parents[1]
 USUARIO_RE = re.compile(r"^[A-Za-z0-9._-]{3,80}$")
 MIGRACIONES_REQUERIDAS = {"0001", "0002", "0003", "0004", "0005"}
 
@@ -175,6 +181,28 @@ def hay_dueno(cur: pyodbc.Cursor) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class Cuenta:
+    usuario: str
+    nombre: str
+    password: str = field(repr=False)
+    rol: str
+
+    def validar(self, *, titular: bool = False) -> None:
+        if self.rol not in ({"DUENO"} if titular else ROLES_PREDEFINIDOS):
+            raise ValueError("Elige un rol de empleado válido.")
+        if not USUARIO_RE.fullmatch(self.usuario):
+            raise ValueError("El usuario requiere de 3 a 80 letras, números, puntos o guiones.")
+        if not self.nombre.strip() or len(self.nombre) > 120:
+            raise ValueError("El nombre debe tener entre 1 y 120 caracteres.")
+        if (
+            not self.password.strip()
+            or len(self.password) < 10
+            or len(self.password.encode("utf-8")) > 72
+        ):
+            raise ValueError("Usa una contraseña de al menos 10 caracteres y máximo 72 bytes.")
+
+
 def registrar_dueno(
     db: str,
     usuario: str,
@@ -182,16 +210,21 @@ def registrar_dueno(
     password: str,
     *,
     guardar_identidad: Callable[[], None] | None = None,
+    empleados: tuple[Cuenta, ...] = (),
 ) -> None:
-    if not USUARIO_RE.fullmatch(usuario):
-        raise SystemExit(
-            "Usuario inválido: usa de 3 a 80 letras, números, punto, guion o guion bajo."
-        )
-    if not nombre or len(nombre) > 120:
-        raise SystemExit("El nombre debe tener entre 1 y 120 caracteres.")
-    if len(password) < 10 or len(password.encode("utf-8")) > 72:
-        raise SystemExit("Usa una contraseña de al menos 10 caracteres y máximo 72 bytes.")
-    hash_password = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
+    cuentas = (Cuenta(usuario, nombre, password, "DUENO"), *empleados)
+    usuarios = set()
+    for indice, cuenta in enumerate(cuentas):
+        try:
+            cuenta.validar(titular=indice == 0)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        if cuenta.usuario.casefold() in usuarios:
+            raise SystemExit("Cada cuenta debe tener un usuario diferente.")
+        usuarios.add(cuenta.usuario.casefold())
+    hashes = [
+        bcrypt.hashpw(c.password.encode("utf-8"), bcrypt.gensalt()).decode("ascii") for c in cuentas
+    ]
 
     try:
         cn = _conectar(db)
@@ -204,35 +237,32 @@ def registrar_dueno(
     try:
         cur = cn.cursor()
         _validar_esquema(cur)
-        if hay_dueno(cur):
-            raise SystemExit(
-                "Ya existe un DUENO activo. Por seguridad este script no reemplaza "
-                "ni duplica al dueño; inicia sesión con él."
-            )
-        duplicado = cur.execute(
-            "SELECT 1 FROM dbo.empleado WHERE usuario = ?;", (usuario,)
-        ).fetchone()
-        if duplicado:
-            raise SystemExit("Ese usuario ya existe. Elige otro nombre de usuario.")
-
+        if cur.execute(
+            "SELECT 1 FROM dbo.empleado WITH (UPDLOCK, HOLDLOCK) WHERE rol = 'DUENO'"
+        ).fetchone():
+            raise SystemExit("La tienda ya tiene un dueño. El asistente no puede reemplazarlo.")
         _sembrar_catalogos_minimos(cur)
-        cur.execute(
-            """
-            INSERT INTO dbo.empleado (
-                nombre, usuario, [password], password_hash, rol,
-                puede_ver_productos, puede_ver_stock, puede_ver_ventas,
-                puede_crear_ventas, puede_crear_compras, puede_editar_inventario,
-                puede_gestionar_promociones, puede_gestionar_empleados,
-                puede_gestionar_categorias, puede_ajustar_inventario,
-                puede_exportar_reportes, eliminado, id_estatus,
-                password_actualizada_en
-            ) VALUES (
-                ?, ?, '', ?, 'DUENO',
-                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, SYSUTCDATETIME()
-            );
-            """,
-            (nombre, usuario, hash_password),
-        )
+        for cuenta, clave in zip(cuentas, hashes, strict=True):
+            if cur.execute(
+                "SELECT 1 FROM dbo.empleado WITH (UPDLOCK, HOLDLOCK) WHERE usuario = ?",
+                (cuenta.usuario,),
+            ).fetchone():
+                raise SystemExit(f"El usuario {cuenta.usuario} ya existe. Elige otro.")
+            permisos = ROLES_PREDEFINIDOS.get(cuenta.rol, {})
+            valores = [int(cuenta.rol == "DUENO" or permisos[campo]) for campo in CAMPOS]
+            cur.execute(
+                """
+                INSERT INTO dbo.empleado (
+                    nombre, usuario, [password], password_hash, rol,
+                    puede_ver_productos, puede_ver_stock, puede_ver_ventas,
+                    puede_crear_ventas, puede_crear_compras, puede_editar_inventario,
+                    puede_gestionar_promociones, puede_gestionar_empleados,
+                    puede_gestionar_categorias, puede_ajustar_inventario,
+                    puede_exportar_reportes, eliminado, id_estatus, password_actualizada_en
+                ) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, SYSUTCDATETIME())
+                """,
+                (cuenta.nombre, cuenta.usuario, clave, cuenta.rol, *valores),
+            )
         if guardar_identidad:
             guardar_identidad()
         cn.commit()

@@ -8,7 +8,6 @@ from __future__ import annotations
 import io
 import logging
 import re
-import sys
 import tempfile
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
@@ -510,33 +509,7 @@ def _escape_xml(texto: Any) -> str:
 
 
 def _logo_reader(imagen: bytes | None = None) -> ImageReader | None:
-    """Logo ``2.png`` de la raíz del proyecto (o de ``_MEIPASS`` en el .exe)."""
-    if imagen:
-        return ImageReader(io.BytesIO(imagen))
-    raiz = Path(__file__).resolve().parent.parent.parent
-    base = Path(getattr(sys, "_MEIPASS", raiz))
-    for ruta in (base / "2.png", raiz / "2.png"):
-        if not ruta.is_file():
-            continue
-        try:
-            # reportlab detecta el formato real por contenido (el archivo se
-            # llama .png pero es JPEG), así se incrusta sin recodificar.
-            lector = ImageReader(str(ruta))
-            lector.getSize()
-            return lector
-        except Exception:  # noqa: BLE001 - fallo de lectura: se recodifica
-            try:
-                from PIL import Image as PilImage  # dependencia de reportlab
-
-                with PilImage.open(ruta) as original:
-                    rgb = original.convert("RGB")
-                    buffer = io.BytesIO()
-                    rgb.save(buffer, format="PNG")
-                buffer.seek(0)
-                return ImageReader(buffer)
-            except Exception:  # noqa: BLE001 - logo inválido, se omite
-                return None
-    return None
+    return ImageReader(io.BytesIO(imagen)) if imagen else None
 
 
 def _dinero(valor: Any) -> str:

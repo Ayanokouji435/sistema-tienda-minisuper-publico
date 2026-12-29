@@ -1,4 +1,4 @@
-"""Lanzador de escritorio del Mini Super.
+"""Lanzador de escritorio del Sistema Tienda MiniSuper.
 
 Arranca SQL Server (si hace falta), levanta la API FastAPI en un puerto local
 libre y abre la interfaz React dentro de una ventana nativa (WebView2).
@@ -141,54 +141,9 @@ def servidor_local(servidor, timeout: float = 180):
             hilo.join()
 
 
-def icono_ventana(logo: bytes | None = None) -> str | None:
-    """Convierte el logotipo de la tienda en un .ico para ``webview.start(icon=...)``.
-
-    pywebview toma el icono en ``start`` (no en ``create_window``) y Windows
-    necesita un .ico, aunque el legado guarde el logo como SVG (icono.svg).
-    QtSvg ya forma parte de los hidden imports del empaquetado.
-    """
-    base = Path(getattr(sys, "_MEIPASS", ROOT))
-    svg = base / "icono.svg"
-    png = base / "2.png"
-    destino = Path(tempfile.gettempdir()) / "mini_super_icono.ico"
-    imagen = None
-    try:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt5.QtCore import Qt
-        from PyQt5.QtGui import QImage, QPainter
-        from PyQt5.QtSvg import QSvgRenderer
-
-        if logo is not None:
-            imagen = QImage.fromData(logo, "PNG").scaled(
-                256,
-                256,
-                Qt.KeepAspectRatio,
-                Qt.SmoothTransformation,
-            )
-        elif svg.is_file():
-            render = QSvgRenderer(str(svg))
-            if not render.isValid():
-                raise RuntimeError("El SVG del logotipo no es válido")
-            imagen = QImage(256, 256, QImage.Format_ARGB32)
-            imagen.fill(0)
-            pintor = QPainter(imagen)
-            try:
-                render.render(pintor)
-            finally:
-                pintor.end()
-        elif png.is_file():
-            imagen = QImage(str(png))
-            if imagen.isNull():
-                imagen = None
-            else:
-                imagen = imagen.scaled(256, 256)
-
-        if imagen is not None and imagen.save(str(destino), "ICO"):
-            return str(destino)
-    except (OSError, ImportError, RuntimeError, ValueError, TypeError) as exc:
-        log(f"[Ventana] No se pudo preparar el icono: {exc}")
-    return None
+def icono_ventana() -> str:
+    """Windows siempre usa el icono neutro del programa."""
+    return str(ROOT / "desktop" / "tienda.ico")
 
 
 def ejecutar_backup_auto() -> int:
@@ -204,7 +159,9 @@ def ejecutar_backup_auto() -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Mini Super - aplicación de escritorio")
+    parser = argparse.ArgumentParser(
+        description="Sistema Tienda MiniSuper - aplicación de escritorio"
+    )
     parser.add_argument("--no-window", action="store_true", help="No abrir la ventana (pruebas)")
     parser.add_argument("--configurar", action="store_true", help="Preparar la instalación y salir")
     parser.add_argument("--port", type=int, default=0, help="Puerto fijo (0 = automático)")
@@ -241,7 +198,7 @@ def main() -> None:
     if args.configurar:
         return
 
-    log("Mini Super · iniciando aplicación de escritorio…")
+    log("Sistema Tienda MiniSuper · iniciando aplicación de escritorio…")
     asegurar_base_de_datos()
 
     puerto = args.port or _puerto_libre()
@@ -263,6 +220,8 @@ def main() -> None:
 
     with servidor_local(servidor):
         ejecutar_interfaz(puerto, args.no_window)
+    if actualizador := getattr(app.state, "actualizador", None):
+        actualizador.finalizar()
 
 
 def ejecutar_interfaz(puerto: int, sin_ventana: bool) -> None:
@@ -285,10 +244,10 @@ def ejecutar_interfaz(puerto: int, sin_ventana: bool) -> None:
     webview.settings["ALLOW_DOWNLOADS"] = True
     marca = leer_marca()
     titulo = marca.titulo
-    icono = icono_ventana(marca.principal)
+    icono = icono_ventana()
     log(f"Ventana: {titulo} · icono={'sí' if icono else 'no'}")
 
-    webview.create_window(
+    ventana = webview.create_window(
         titulo,
         url,
         width=1440,
@@ -298,6 +257,15 @@ def ejecutar_interfaz(puerto: int, sin_ventana: bool) -> None:
         fullscreen=True,
         background_color="#0f172a",
     )
+    if INSTALADO:
+        from backend.app import app
+        from desktop.actualizaciones import Actualizador
+        from desktop.setup_runtime import DATA
+
+        app.state.actualizador = Actualizador(
+            app.version, DATA.parent / "Actualizaciones", ventana.destroy
+        )
+        app.state.actualizador.iniciar()
     webview.start(icon=icono)
 
 
@@ -307,13 +275,13 @@ if __name__ == "__main__":
     except Exception as exc:
         if not INSTALADO:
             raise
-        LOGGER.exception("Error al iniciar Mini Super")
+        LOGGER.exception("Error al iniciar Sistema Tienda MiniSuper")
         import ctypes
 
         ctypes.windll.user32.MessageBoxW(
             None,
             f"{exc}\n\nRegistro: {LOG_FILE}",
-            "Mini Super",
+            "Sistema Tienda MiniSuper",
             0x10,
         )
         raise SystemExit(1) from None

@@ -5,6 +5,9 @@ import logging
 import bcrypt
 
 from backend.db import fetchone
+from backend.roles import ROLES_PREDEFINIDOS
+
+__all__ = ["ROLES_PREDEFINIDOS", "hash_password", "validar_login_bd", "verify_password"]
 
 logger = logging.getLogger(__name__)
 
@@ -83,59 +86,3 @@ def validar_login_bd(usuario: str, password: str):
         "puede_ajustar_inventario": bool(row[12]),
         "puede_exportar_reportes": bool(row[13]),
     }
-
-
-ROLES_PREDEFINIDOS = {
-    "CAJERO": {
-        "puede_ver_productos": True,
-        "puede_ver_stock": True,
-        "puede_ver_ventas": True,
-        "puede_crear_ventas": True,
-        "puede_crear_compras": False,
-        "puede_editar_inventario": False,
-        "puede_gestionar_promociones": False,
-        "puede_gestionar_empleados": False,
-        "puede_gestionar_categorias": False,
-        "puede_ajustar_inventario": False,
-        "puede_exportar_reportes": False,
-    },
-    "BODEGUERO": {
-        "puede_ver_productos": True,
-        "puede_ver_stock": True,
-        "puede_ver_ventas": False,
-        "puede_crear_ventas": False,
-        "puede_crear_compras": True,
-        "puede_editar_inventario": True,
-        "puede_gestionar_promociones": False,
-        "puede_gestionar_empleados": False,
-        "puede_gestionar_categorias": False,
-        "puede_ajustar_inventario": True,
-        "puede_exportar_reportes": False,
-    },
-    "SUPERVISOR": {
-        "puede_ver_productos": True,
-        "puede_ver_stock": True,
-        "puede_ver_ventas": True,
-        "puede_crear_ventas": True,
-        "puede_crear_compras": True,
-        "puede_editar_inventario": True,
-        "puede_gestionar_promociones": True,
-        "puede_gestionar_empleados": False,
-        "puede_gestionar_categorias": True,
-        "puede_ajustar_inventario": True,
-        "puede_exportar_reportes": True,
-    },
-    "PROMOTOR": {
-        "puede_ver_productos": True,
-        "puede_ver_stock": False,
-        "puede_ver_ventas": False,
-        "puede_crear_ventas": False,
-        "puede_crear_compras": False,
-        "puede_editar_inventario": False,
-        "puede_gestionar_promociones": True,
-        "puede_gestionar_empleados": False,
-        "puede_gestionar_categorias": True,
-        "puede_ajustar_inventario": False,
-        "puede_exportar_reportes": False,
-    },
-}

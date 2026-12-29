@@ -11,9 +11,9 @@ version_info = vi.VSVersionInfo(
     ffi=vi.FixedFileInfo(filevers=version_parts, prodvers=version_parts),
     kids=[
         vi.StringFileInfo([vi.StringTable("080A04B0", [
-            vi.StringStruct("FileDescription", "Mini Super"),
+            vi.StringStruct("FileDescription", "Sistema Tienda MiniSuper"),
             vi.StringStruct("FileVersion", version),
-            vi.StringStruct("ProductName", "Mini Super"),
+            vi.StringStruct("ProductName", "Sistema Tienda MiniSuper"),
             vi.StringStruct("ProductVersion", version),
             vi.StringStruct("OriginalFilename", "MiniSuper.exe"),
         ])]),
@@ -23,7 +23,8 @@ version_info = vi.VSVersionInfo(
 
 datas = [
     ("THIRD_PARTY_NOTICES.md", "."),
-    ("icono.svg", "."),
+    ("desktop/tienda.ico", "desktop"),
+    ("desktop/editor.pub", "desktop"),
     ("frontend/dist", "frontend/dist"),
     ("compose.yaml", "."),
     ("sql/233.sql", "sql"),
@@ -64,7 +65,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="MiniSuper",
-    icon="2.png",
+    icon="desktop/tienda.ico",
     version=version_info,
     debug=False,
     bootloader_ignore_signals=False,

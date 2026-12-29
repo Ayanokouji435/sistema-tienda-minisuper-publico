@@ -1,6 +1,6 @@
-# Avisos de software de terceros — Mini Super v1.0.2
+# Avisos de software de terceros — Sistema Tienda MiniSuper v1.0.3
 
-- **Producto:** Mini Super v1.0.2.
+- **Producto:** Sistema Tienda MiniSuper v1.0.3.
 - **Fecha del inventario:** 2026-11-23.
 - **Ámbito:** bundle web (frontend, contenido servido desde `frontend/dist/`) y bundle de escritorio, en lo que respecta a las dependencias declaradas en el bloqueo de dependencias del frontend.
 - **Fuente del inventario:** `frontend/package-lock.json`. Los recuentos, identificadores SPDX y paquetes citados se obtuvieron de dicho archivo, que no ha sido regenerado ni modificado para elaborar este documento.
@@ -13,12 +13,10 @@ Los siguientes elementos son creaciones originales del negocio **Mini Super Doñ
 
 | Elemento | Ubicación | Descripción | Régimen de derechos |
 | --- | --- | --- | --- |
-| `2.png` | `frontend/public/2.png` | Logotipo principal. Es un archivo JPEG real (cabecera `FF D8 FF E0`) de 65.483 bytes, pese a la extensión `.png`. | Todos los derechos reservados. |
-| `icono.svg` | `frontend/public/icono.svg` | Icono vectorial del negocio. | Todos los derechos reservados. |
-| `favicon.svg` | `frontend/public/favicon.svg` | Favicon vectorial del negocio. | Todos los derechos reservados. |
+| Icono de escritorio | `desktop/tienda.ico` | Identificador neutro del programa para Windows. | Todos los derechos reservados. |
 | Lógica de la tienda e interfaz clásica | `backend/`, `desktop/qt/` | Código propio del titular, sin licencia de terceros asociada. | Todos los derechos reservados. |
 
-**No se concede licencia de reproducción, distribución, modificación ni uso sobre los logotipos `2.png`, `icono.svg` y `favicon.svg`.** Su empleo queda limitado a la identidad visual del producto Mini Super. El código propio de la tienda no está sujeto a obligaciones de atribución de terceros.
+**No se concede licencia de reproducción, distribución, modificación ni uso sobre los logotipos `2.png`, `icono.svg` y `favicon.svg`.** Estos archivos de versiones anteriores ya no forman parte de la distribución. Cada tienda puede elegir sus propios logotipos. El código propio de la tienda no está sujeto a obligaciones de atribución de terceros.
 
 ## 2. Resumen de licencias del lockfile
 

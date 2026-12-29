@@ -19,7 +19,7 @@ class VentaNoEncontrada(LookupError):
     pass
 
 
-def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "/icono.svg") -> str:
+def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "") -> str:
     marca = leer_marca()
     row = fetchone(
         """
@@ -58,6 +58,11 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "/i
 
     if marca.principal:
         logo_uri = "data:image/png;base64," + base64.b64encode(marca.principal).decode("ascii")
+    logo_html = (
+        f'<div class="logo"><img src="{escape(logo_uri)}" width="100" style="max-width:100px; height:auto;"></div>'
+        if logo_uri
+        else ""
+    )
 
     html = f"""
     <html>
@@ -199,7 +204,7 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "/i
     </head>
     <body>
 
-        <div class="logo"><img src="{escape(logo_uri)}" width="100" style="max-width:100px; height:auto;"></div>
+        {logo_html}
 
         <div class="store">{escape(marca.titulo)}</div>
         <div class="badge">FOLIO #{folio_txt}</div>

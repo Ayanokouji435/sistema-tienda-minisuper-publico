@@ -17,8 +17,8 @@ from threading import Lock
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_LOGO_BYTES = 2 * 1024 * 1024
-NOMBRE_PREDETERMINADO = "Mini Super"
-SUBTITULO_PREDETERMINADO = "Doña Delfi y Don Martín"
+NOMBRE_PREDETERMINADO = "Sistema Tienda MiniSuper"
+SUBTITULO_PREDETERMINADO = ""
 _escritura = Lock()
 _logger = logging.getLogger(__name__)
 
@@ -39,13 +39,13 @@ class Marca:
 
     def datos_publicos(self) -> dict[str, str | bool]:
         datos = {"nombre": self.nombre, "subtitulo": self.subtitulo}
-        for tipo, defecto in (("principal", "/icono.svg"), ("secundario", "/2.png")):
+        for tipo in ("principal", "secundario"):
             imagen = self.logo(tipo)
             if imagen:
                 revision = hashlib.sha256(imagen).hexdigest()[:16]
                 datos[f"logo_{tipo}"] = f"/api/identidad/logo/{tipo}?v={revision}"
             else:
-                datos[f"logo_{tipo}"] = defecto
+                datos[f"logo_{tipo}"] = ""
         return {
             **datos,
             "principal_personalizado": self.principal is not None,
@@ -124,16 +124,19 @@ def normalizar_logo(archivo: bytes) -> bytes:
     if len(archivo) > MAX_LOGO_BYTES:
         raise ValueError("El logo debe pesar como máximo 2 MB.")
     try:
-        with Image.open(io.BytesIO(archivo), formats=["PNG", "JPEG", "WEBP"]) as entrada:
+        with Image.open(io.BytesIO(archivo), formats=["PNG", "WEBP"]) as entrada:
             if entrada.width > 4096 or entrada.height > 4096:
                 raise ValueError("El logo debe medir como máximo 4096 × 4096 píxeles.")
             if getattr(entrada, "is_animated", False):
                 raise ValueError("Selecciona una imagen sin animación.")
             imagen = ImageOps.exif_transpose(entrada).convert("RGBA")
             imagen.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            minimo, maximo = imagen.getchannel("A").getextrema()
+            if minimo != 0 or maximo == 0:
+                raise ValueError("El logo necesita un fondo transparente y contenido visible.")
             imagen.info.clear()
             salida = io.BytesIO()
             imagen.save(salida, format="PNG")
             return salida.getvalue()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
-        raise ValueError("Selecciona una imagen PNG, JPG o WebP válida.") from exc
+        raise ValueError("Selecciona una imagen PNG o WebP con fondo transparente.") from exc

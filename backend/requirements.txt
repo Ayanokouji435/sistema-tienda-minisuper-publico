@@ -12,3 +12,4 @@ PyQt5>=5.15
 python-multipart>=0.0.9
 # Lanzador de escritorio
 pywebview>=6.0
+cryptography>=46

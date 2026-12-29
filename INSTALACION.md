@@ -1,4 +1,4 @@
-# Instalación y primer arranque — Mini Super
+# Instalación y primer arranque — Sistema Tienda MiniSuper
 
 Esta guía deja la aplicación de escritorio funcionando en Windows 10/11, con
 SQL Server en Docker y una base **solo de esquema**. No incluye productos,
@@ -11,10 +11,10 @@ dueño de la tienda.
 ## Instalar con el asistente de Windows
 
 1. Descarga [MiniSuper-Instalador.exe](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe). Requiere Windows x64, virtualización para WSL 2 e internet para la primera instalación.
-2. Ejecuta el instalador y elige dónde guardar la aplicación. La ruta predeterminada es `%LOCALAPPDATA%\Programs\Mini Super`. El progreso muestra la instalación de componentes y la copia de la aplicación. Si Windows pide reiniciar para configurar WSL 2, vuelve a ejecutar el instalador al regresar.
-3. En una tienda nueva, el instalador prepara Docker Desktop y SQL Server Express y abre **Personaliza tu tienda**. Escribe el nombre, añade un subtítulo opcional y elige un logo PNG, JPG o WebP de hasta 2 MB. El logo principal aparece en el menú y los tickets. Puedes elegir un segundo logo para el acceso, los PDF y el resumen de Excel. Si solo eliges el principal, se usa en ambos lugares.
-4. Pulsa **Continuar** y crea la cuenta del dueño con su nombre, usuario y contraseña. Pulsa **Guardar y terminar**. Si cierras el asistente antes de terminar o instalas en modo silencioso, podrás completarlo al abrir Mini Super. Las actualizaciones conservan la cuenta y la identidad de la tienda.
-5. Para anclar la aplicación, busca **Mini Super** en Inicio, haz clic derecho y selecciona **Anclar a la barra de tareas**. Puedes abrir con doble clic el acceso del Escritorio y con un clic el icono anclado.
+2. Ejecuta el instalador y elige dónde guardar la aplicación. La ruta predeterminada es `%LOCALAPPDATA%\Programs\Sistema Tienda MiniSuper`. El progreso muestra la instalación de componentes y la copia de la aplicación. Si Windows pide reiniciar para configurar WSL 2, vuelve a ejecutar el instalador al regresar.
+3. En una tienda nueva, el instalador prepara Docker Desktop y SQL Server Express y abre **Personaliza tu tienda**. Escribe el nombre, añade un subtítulo opcional y si lo deseas, elige un logo PNG o WebP con fondo transparente de hasta 2 MB. Sin logo se muestra el nombre y el subtítulo opcional. El logo principal aparece en el menú y los tickets. Puedes elegir un segundo logo para el acceso, los PDF y el resumen de Excel. Si solo eliges el principal, se usa en ambos lugares.
+4. Pulsa **Continuar** y crea la cuenta del dueño con su nombre, usuario y contraseña de al menos 10 caracteres. Pulsa **Continuar**. En **Usuarios adicionales**, pulsa **Agregar usuario**, escribe sus datos y elige su rol. Puedes agregar varias cuentas o dejar la lista vacía. Pulsa **Guardar y terminar**. Si cierras el asistente antes de terminar o instalas en modo silencioso, podrás completarlo al abrir Sistema Tienda MiniSuper. Las actualizaciones conservan la cuenta y la identidad de la tienda.
+5. Para anclar la aplicación, busca **Sistema Tienda MiniSuper** en Inicio, haz clic derecho y selecciona **Anclar a la barra de tareas**. Puedes abrir con doble clic el acceso del Escritorio y con un clic el icono anclado.
 
 La configuración local, facturas y respaldos se guardan bajo `%LOCALAPPDATA%\MiniSuper\Datos`. SQL Server guarda las tablas en el volumen de Docker `minisuper-instalado_sqlserver_data` y escucha en `127.0.0.1:14339`. En cada apertura se comprueba Docker y se inicia SQL Server si hace falta.
 
@@ -27,7 +27,13 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt pyinstaller
 ```
 
-En **Terminal → Ejecutar tarea**, selecciona **Mini Super: Generar instalador de Windows**. La terminal muestra el progreso de compilación y la ubicación de `dist\instalador\MiniSuper-Instalador.exe`. Ejecuta **Mini Super: Abrir instalador de Windows** para probarlo.
+En **Terminal → Ejecutar tarea**, selecciona **Sistema Tienda MiniSuper: Generar instalador de Windows**. La terminal muestra el progreso de compilación y la ubicación de `dist\instalador\MiniSuper-Instalador.exe`. Ejecuta **Sistema Tienda MiniSuper: Abrir instalador de Windows** para probarlo.
+
+### Actualizaciones del programa
+
+La versión 1.0.3 y las siguientes consultan el canal estable de GitHub al abrir el programa y cada seis horas. El programa comprueba la firma del manifiesto, la versión, el tamaño y el SHA-256 del instalador. Una descarga incompleta o que no supere la verificación se descarta. El dueño decide cuándo pulsar **Instalar actualización**. Al confirmar se cierra la ventana y se abre el instalador de Windows. Guarda tu trabajo y realiza un respaldo antes de hacerlo.
+
+Para publicar una nueva versión del canal oficial, el editor compila el instalador y ejecuta `python scripts/firmar_actualizacion.py` con `pywin32` y `cryptography` en su entorno de publicación. Debe usar la cuenta de Windows que protege la clave privada de ese canal. Al publicar la etiqueta `vX.Y.Z`, adjunta juntos `MiniSuper-Instalador.exe` y `actualizacion.json` desde `dist/instalador/`. El repositorio contiene solo la clave pública en `desktop/editor.pub`. La firma del manifiesto es independiente de la firma de código de Windows.
 
 ## Instalación manual desde el código fuente
 
@@ -343,7 +349,7 @@ Abre **Terminal → Run Task** y elige una tarea:
 - [ ] `scripts\migrar.py` muestra las cinco migraciones en una instalación nueva.
 - [ ] Dependencias de Python y Node instaladas.
 - [ ] `frontend/dist` existe.
-- [ ] `scripts\crear_dueno.py` creó el dueño.
+- [ ] Se creó el dueño con el asistente o con `scripts\crear_dueno.py`.
 - [ ] La app abre en pantalla completa y permite iniciar sesión.
 - [ ] Se creó una categoría y un producto de prueba.
 - [ ] Se hizo una venta de prueba y se consultó el corte.

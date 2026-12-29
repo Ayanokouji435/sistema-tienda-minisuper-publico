@@ -48,8 +48,20 @@ class ConexionesTest(unittest.TestCase):
         self.assertIs(self.pool.acquire(), self.connect.return_value)
         self.pool.release(self.connect.return_value)
 
+    def test_espera_si_el_motor_acepta_conexiones_antes_de_recuperar_la_base(self):
+        conexion = Mock()
+        self.connect.side_effect = [
+            pyodbc.InterfaceError("28000", "Login failed (18456); Cannot open database (4060)"),
+            conexion,
+        ]
+        with self.assertLogs(db.logger, "WARNING"):
+            db.wait_for_db(retries=2, delay=3)
+        self.sleep.assert_called_once_with(3)
+        self.assertEqual(self.connect.call_count, 2)
+        conexion.close.assert_called_once()
+
     def test_credenciales_invalidas_no_se_reintentan(self):
-        self.connect.side_effect = pyodbc.Error("28000", "Acceso denegado")
+        self.connect.side_effect = pyodbc.Error("28000", "Acceso denegado (18456)")
         with self.assertRaisesRegex(RuntimeError, "28000"):
             db.wait_for_db()
         self.connect.assert_called_once()

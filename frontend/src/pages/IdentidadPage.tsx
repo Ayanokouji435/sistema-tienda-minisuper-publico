@@ -15,25 +15,31 @@ function CampoLogo({ nombre, descripcion, actual, heredado, personalizado, cambi
   elegir: (valor: CambioLogo) => void
 }) {
   const [vista, setVista] = useState('')
+  const archivo = cambio instanceof File ? cambio : null
   useEffect(() => {
-    if (!(cambio instanceof File)) {
+    if (!archivo) {
       setVista('')
       return
     }
-    const url = URL.createObjectURL(cambio)
+    const url = URL.createObjectURL(archivo)
     setVista(url)
     return () => URL.revokeObjectURL(url)
-  }, [cambio])
+  }, [archivo])
 
+  const imagen = vista || rutaLogo(cambio === 'quitar' ? heredado : actual)
   return (
     <div className="flex min-w-0 flex-col items-start gap-2 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
       <label className="text-sm font-semibold" htmlFor={nombre}>{nombre === 'principal' ? 'Logo principal' : 'Logo secundario'}</label>
       <p className="text-sm text-slate-500 dark:text-slate-400">{descripcion}</p>
-      <img src={vista || rutaLogo(cambio === 'quitar' ? heredado : actual)} alt="Vista previa del logo" className="h-24 w-24 rounded-xl bg-white p-2 object-contain ring-1 ring-slate-200" />
+      {imagen ? (
+        <img src={imagen} alt="Vista previa del logo" className="h-24 w-24 object-contain" />
+      ) : (
+        <span className="text-sm text-slate-500">Sin logo</span>
+      )}
       <input
         id={nombre}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept="image/png,image/webp"
         className="w-full min-w-0 text-sm"
         onChange={(event) => {
           const archivo = event.currentTarget.files?.[0]
@@ -48,7 +54,7 @@ function CampoLogo({ nombre, descripcion, actual, heredado, personalizado, cambi
           className="text-sm font-semibold text-brand-700 underline dark:text-brand-300"
           onClick={() => elegir(cambio ? null : 'quitar')}
         >
-          {cambio ? 'Deshacer cambio del logo' : 'Restaurar logo predeterminado'}
+          {cambio ? 'Deshacer cambio del logo' : 'Quitar logo'}
         </button>
       )}
     </div>
@@ -119,12 +125,12 @@ export function IdentidadPage() {
             <input className="input" value={subtitulo} onChange={(event) => setSubtitulo(event.target.value)} maxLength={70} />
           </label>
         </div>
-        <p className="text-sm text-slate-600 dark:text-slate-300">Formatos PNG, JPG o WebP. Máximo 2 MB por imagen.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-300">Usa PNG o WebP con fondo transparente, de hasta 2 MB. Sin logo se muestra solo el nombre.</p>
         <div className="grid gap-4 sm:grid-cols-2">
-          <CampoLogo nombre="principal" descripcion="Menú, panel y tickets." actual={marca.logo_principal} heredado="/icono.svg" personalizado={marca.principal_personalizado} cambio={principal} elegir={setPrincipal} />
-          <CampoLogo nombre="secundario" descripcion="Pantalla de acceso y reportes PDF. Puedes usar el principal en ambos lugares." actual={marca.logo_secundario} heredado={principal !== 'quitar' && marca.principal_personalizado ? marca.logo_principal : '/2.png'} personalizado={marca.secundario_personalizado} cambio={secundario} elegir={setSecundario} />
+          <CampoLogo nombre="principal" descripcion="Menú, panel y tickets." actual={marca.logo_principal} heredado="" personalizado={marca.principal_personalizado} cambio={principal} elegir={setPrincipal} />
+          <CampoLogo nombre="secundario" descripcion="Acceso, PDF y Excel. Si lo dejas vacío se usará el principal." actual={marca.secundario_personalizado ? marca.logo_secundario : ''} heredado="" personalizado={marca.secundario_personalizado} cambio={secundario} elegir={setSecundario} />
         </div>
-        <button className="btn-primary" type="submit">
+        <button className="btn btn-primary" type="submit">
           <Save className="h-4 w-4" aria-hidden="true" />
           {guardando ? 'Guardando…' : 'Guardar cambios'}
         </button>

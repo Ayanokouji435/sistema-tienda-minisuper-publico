@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from PyQt5.QtCore import QSizeF
 from PyQt5.QtGui import QPainter, QTextDocument
@@ -32,7 +31,6 @@ def open_sale_ticket_dialog(
     html = build_sale_ticket_html(
         int(id_venta),
         cashier_name or "",
-        (Path(__file__).resolve().parents[2] / "icono.svg").as_uri(),
     )
     dlg = TicketDialog(html, parent, window_title=title or f"Ticket de venta #{id_venta}")
     dlg.exec_()
@@ -43,7 +41,6 @@ def print_sale_ticket_direct(parent, id_venta: int, cashier_name: str = "") -> b
     html = build_sale_ticket_html(
         int(id_venta),
         cashier_name or "",
-        (Path(__file__).resolve().parents[2] / "icono.svg").as_uri(),
     )
     dlg = TicketDialog(html, parent, window_title=f"Ticket de venta #{id_venta}")
     return bool(dlg.print_direct())

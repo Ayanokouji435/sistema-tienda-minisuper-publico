@@ -1,14 +1,16 @@
-#define Version "1.0.2"
+#define Version "1.0.3"
 
 [Setup]
+SetupIconFile=tienda.ico
+AppMutex=Local\MiniSuper.Instalado
 AppId=MiniSuper.Desktop
-AppName=Mini Super
+AppName=Sistema Tienda MiniSuper
 AppVersion={#Version}
 VersionInfoVersion={#Version}.0
 VersionInfoProductVersion={#Version}.0
 VersionInfoProductTextVersion={#Version}
-DefaultDirName={localappdata}\Programs\Mini Super
-DefaultGroupName=Mini Super
+DefaultDirName={localappdata}\Programs\Sistema Tienda MiniSuper
+DefaultGroupName=Sistema Tienda MiniSuper
 DisableProgramGroupPage=yes
 DisableDirPage=no
 PrivilegesRequired=lowest
@@ -29,16 +31,24 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Source: "..\dist\MiniSuper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\manual\Manual_Usuario_MiniSuper.pdf"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+Type: files; Name: "{userdesktop}\Mini Super.lnk"
+Type: files; Name: "{userprograms}\Mini Super.lnk"
+Type: files; Name: "{app}\_internal\icono.svg"
+Type: files; Name: "{app}\_internal\frontend\dist\icono.svg"
+Type: files; Name: "{app}\_internal\frontend\dist\2.png"
+Type: files; Name: "{app}\_internal\frontend\dist\favicon.svg"
+
 [Icons]
-Name: "{userdesktop}\Mini Super"; Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; AppUserModelID: "MiniSuper.Desktop"
-Name: "{userprograms}\Mini Super"; Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; AppUserModelID: "MiniSuper.Desktop"
+Name: "{userdesktop}\Sistema Tienda MiniSuper"; Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; AppUserModelID: "MiniSuper.Desktop"
+Name: "{userprograms}\Sistema Tienda MiniSuper"; Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; AppUserModelID: "MiniSuper.Desktop"
 
 [Run]
-Filename: "{app}\MiniSuper.exe"; Parameters: "--configurar"; WorkingDir: "{app}"; StatusMsg: "Configura tu tienda y crea la cuenta del dueño en la ventana de Mini Super."; Flags: waituntilterminated skipifsilent; Check: FaltaConfigurar
-Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; Description: "Abrir Mini Super"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MiniSuper.exe"; Parameters: "--configurar"; WorkingDir: "{app}"; StatusMsg: "Configura la tienda, el dueño y los empleados en la ventana de Sistema Tienda MiniSuper."; Flags: waituntilterminated skipifsilent; Check: FaltaConfigurar
+Filename: "{app}\MiniSuper.exe"; WorkingDir: "{app}"; Description: "Abrir Sistema Tienda MiniSuper"; Flags: nowait postinstall skipifsilent
 
 [Messages]
-FinishedLabel=Mini Super ya está instalado. Si dejaste pendiente la configuración, podrás continuar al abrirlo desde el Escritorio o Inicio. El dueño puede cambiar el nombre y los logotipos desde Identidad de la tienda.
+FinishedLabel=Sistema Tienda MiniSuper ya está instalado. Si dejaste pendiente la configuración, podrás continuar al abrirlo desde el Escritorio o Inicio. El dueño puede cambiar el nombre y los logotipos desde Identidad de la tienda.
 
 [Code]
 function FaltaConfigurar: Boolean;

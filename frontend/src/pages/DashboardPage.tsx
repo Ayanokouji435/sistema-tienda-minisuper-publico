@@ -91,11 +91,7 @@ export function DashboardPage() {
           <div className="max-w-xl">
             <span className="pill bg-white/15 text-white ring-1 ring-white/20">{saludo}</span>
             <div className="mt-4 flex items-center gap-2.5">
-              <img
-                src={rutaLogo(marca.logo_principal)}
-                alt=""
-                className="h-11 w-11 shrink-0 rounded-xl bg-white/95 p-1 object-contain shadow-md ring-1 ring-white/40 backdrop-blur"
-              />
+              {marca.logo_principal && <img src={rutaLogo(marca.logo_principal)} alt="" className="h-11 w-11 shrink-0 object-contain" />}
               <p className="text-xs font-semibold uppercase tracking-widest text-white/60">
                 {tituloMarca(marca)}
               </p>

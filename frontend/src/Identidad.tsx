@@ -11,10 +11,10 @@ export interface Marca {
 }
 
 const PREDETERMINADA: Marca = {
-  nombre: 'Mini Super',
-  subtitulo: 'Doña Delfi y Don Martín',
-  logo_principal: '/icono.svg',
-  logo_secundario: '/2.png',
+  nombre: 'Sistema Tienda MiniSuper',
+  subtitulo: '',
+  logo_principal: '',
+  logo_secundario: '',
   principal_personalizado: false,
   secundario_personalizado: false,
 }
@@ -47,8 +47,8 @@ export function IdentidadProvider({ children }: { children: ReactNode }) {
     document.title = tituloMarca(marca)
     const icono = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (icono) {
-      icono.href = marca.principal_personalizado ? rutaLogo(marca.logo_principal) : '/favicon.svg'
-      icono.type = marca.principal_personalizado ? 'image/png' : 'image/svg+xml'
+      icono.href = marca.principal_personalizado ? rutaLogo(marca.logo_principal) : 'data:,'
+      icono.type = marca.principal_personalizado ? 'image/png' : ''
     }
   }, [marca])
 

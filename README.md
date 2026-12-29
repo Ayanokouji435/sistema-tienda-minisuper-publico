@@ -1,30 +1,54 @@
-# Sistema Tienda MiniSuper 1.0.2
+# Sistema Tienda MiniSuper 1.0.3
 
-Punto de venta, compras, inventario, caja, reportes y respaldos para una tienda
-pequeña. Backend **FastAPI + SQL Server**; interfaz **React 18 + TypeScript +
-Vite 6**; escritorio nativo con **pywebview/WebView2**, sin navegador.
+Punto de venta para Windows con inventario, compras, caja y reportes. La aplicación abre en pantalla completa y usa SQL Server en Docker.
 
-La aplicación abre siempre en **pantalla completa**.
+[Descargar el instalador para Windows x64](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe) · [Manual en PDF](manual/Manual_Usuario_MiniSuper.pdf) · [Guía de instalación](INSTALACION.md)
+
+## Capturas de pantalla
+
+Las siguientes imágenes muestran una tienda de demostración. Pulsa una captura para ampliarla.
+
+[![Panel con ventas semanales, métodos de pago e indicadores de inventario](manual/capturas/panel.png)](manual/capturas/panel.png)
+
+| Punto de venta | Inventario |
+| --- | --- |
+| [![Carrito con artículos y total a cobrar](manual/capturas/carrito.png)](manual/capturas/carrito.png) | [![Inventario y existencias](manual/capturas/inventario.png)](manual/capturas/inventario.png) |
+| **Reportes** | **Empleados y permisos** |
+| [![Reporte de ventas, compras y utilidad](manual/capturas/reportes.png)](manual/capturas/reportes.png) | [![Empleados por rol](manual/capturas/empleados.png)](manual/capturas/empleados.png) |
+| **Inicio de sesión** | **Identidad de la tienda** |
+| [![Acceso al sistema](manual/capturas/login.png)](manual/capturas/login.png) | [![Personalización de nombre y logos](manual/capturas/identidad.png)](manual/capturas/identidad.png) |
+
+### Primera instalación
+
+| 1. Personaliza la tienda | 2. Crea al dueño | 3. Agrega empleados |
+| --- | --- | --- |
+| [![Nombre y logos](manual/capturas/tienda.png)](manual/capturas/tienda.png) | [![Cuenta de administrador principal](manual/capturas/titular.png)](manual/capturas/titular.png) | [![Usuarios con sus roles](manual/capturas/equipo.png)](manual/capturas/equipo.png) |
 
 ## Instalar en Windows
 
 1. Descarga [MiniSuper-Instalador.exe](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe) desde GitHub.
 2. Ejecuta el instalador, elige la carpeta y sigue el progreso. Si falta una dependencia, el asistente la instala y te avisa si Windows pide un reinicio.
-3. En una instalación nueva, configura el nombre y los logos de la tienda y crea la cuenta del dueño. Puedes retomar el asistente al abrir **Mini Super** desde el Escritorio.
-4. Para anclarlo, busca **Mini Super** en Inicio y elige **Anclar a la barra de tareas**.
+3. En una instalación nueva, indica el nombre de la tienda y crea la cuenta del dueño. Puedes agregar cajeros, bodegueros, supervisores y promotores, cada uno con su propia contraseña. Puedes retomar el asistente al abrir **Sistema Tienda MiniSuper** desde el Escritorio.
+4. Para anclarlo, busca **Sistema Tienda MiniSuper** en Inicio y elige **Anclar a la barra de tareas**.
 
 El programa queda en `<carpeta elegida>\MiniSuper.exe`. Por defecto se instala en
-`%LOCALAPPDATA%\Programs\Mini Super`. Cada vez que lo abras, arrancará Docker
+`%LOCALAPPDATA%\Programs\Sistema Tienda MiniSuper`. Cada vez que lo abras, arrancará Docker
 Desktop y SQL Server si estaban detenidos. Windows o Docker pueden pedir
 autorización durante el primer uso.
 
-Si Docker se reinicia con la aplicación abierta, Mini Super conserva el carrito
+Si Docker se reinicia con la aplicación abierta, Sistema Tienda MiniSuper conserva el carrito
 y vuelve a conectarse cuando SQL Server esté disponible. Si se interrumpió un
 cobro, comprueba el historial de ventas antes de volver a cobrar.
 
 Entra como dueño y abre **Identidad de la tienda** para cambiar el nombre, el
 subtítulo y los logos que se muestran en la aplicación, los tickets y los
-reportes PDF. Los ajustes se conservan al cerrar y volver a abrir.
+reportes PDF y Excel. Los logos son opcionales y deben ser PNG o WebP con fondo transparente de hasta 2 MB. Sin logo se muestra solo el nombre y, si lo indicaste, el subtítulo.
+
+## Actualizaciones
+
+Si usas la versión 1.0.2 o una anterior, haz un respaldo, cierra la aplicación e instala la versión nueva en la misma carpeta. El instalador conserva los datos y las cuentas.
+
+Desde la versión 1.0.3, la aplicación de Windows consulta GitHub al abrirse y cada seis horas. Descarga y verifica las actualizaciones en segundo plano. Solo el dueño puede pulsar **Instalar actualización** y confirmar el cierre del programa. Termina los cobros y guarda tu trabajo antes de confirmar. Si no hay conexión, puedes seguir usando la tienda con tu base local.
 
 ## Distribución sin datos
 

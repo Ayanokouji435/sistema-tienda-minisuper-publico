@@ -5,20 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from . import db
+from .roles import CAMPOS
 
-CAMPOS = (
-    "puede_ver_productos",
-    "puede_ver_stock",
-    "puede_ver_ventas",
-    "puede_crear_ventas",
-    "puede_crear_compras",
-    "puede_editar_inventario",
-    "puede_gestionar_promociones",
-    "puede_gestionar_empleados",
-    "puede_gestionar_categorias",
-    "puede_ajustar_inventario",
-    "puede_exportar_reportes",
-)
 AJUSTAR = ("puede_ajustar_inventario", "puede_editar_inventario")
 PRECIO_LIBRE = {"DUENO", "SUPERVISOR"}
 

@@ -161,7 +161,10 @@ def wait_for_db(retries: int = 15, delay: float = 3.0):
             logger.info("Base de datos lista en intento %d", intento)
             return
         except (RuntimeError, pyodbc.Error) as e:
-            if isinstance(e.__cause__, pyodbc.Error) and e.__cause__.args[:1] == ("28000",):
+            causa = e.__cause__ or e
+            # Al arrancar, SQL Server puede aceptar conexiones antes de recuperar
+            # la base solicitada. ODBC devuelve 28000 con 18456 y 4060 juntos.
+            if causa.args[:1] == ("28000",) and "(4060)" not in str(causa):
                 raise
             logger.warning("BD no disponible (intento %d/%d): %s", intento, retries, e)
             if intento < retries:

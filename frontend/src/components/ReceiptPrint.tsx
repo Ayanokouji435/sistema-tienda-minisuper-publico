@@ -7,9 +7,7 @@ import { ErrorState, LoadingState } from './ui/Status'
 const SELECTOR_PELIGROSO =
   'script, iframe, object, embed, form, input, button, textarea, select, link, meta, base'
 
-/** Recurso servido por la propia API (frontend/dist/public); lo usan también Login y AppShell. */
-export const RUTA_LOGO_TICKET = '/icono.svg'
-export const NOMBRE_TIENDA_TICKET = 'Mini Super Doña Delfi Y Don Martin'
+const NOMBRE_TIENDA_TICKET = 'Sistema Tienda MiniSuper'
 
 interface RespuestaImpresionDirecta {
   ok: boolean
@@ -27,8 +25,6 @@ export async function imprimirTicketDirecto(idVenta: number): Promise<RespuestaI
  * El backend devuelve el HTML del ticket (con sus propios estilos). Se sanea antes
  * de inyectarlo: se eliminan scripts, elementos activos, manejadores de eventos
  * y URL con esquemas peligrosos. Las reglas <style> del ticket se conservan.
- * La imagen del logo (/icono.svg) NO es javascript: ni data:text/html, así que
- * se conserva explícitamente.
  */
 export function sanitizarHtmlTicket(html: string): string {
   if (typeof DOMParser === 'undefined') {
@@ -44,16 +40,13 @@ export function sanitizarHtmlTicket(html: string): string {
     Array.from(elemento.attributes).forEach((atributo) => {
       const nombre = atributo.name.toLowerCase()
       const valor = atributo.value.trim().toLowerCase()
-      // El logo del ticket es un recurso local servido por la API. Blindamos
-      // que el saneado no lo quite: no usa un esquema peligroso.
-      const esLogoLocal = (nombre === 'src' || nombre === 'href') && valor === RUTA_LOGO_TICKET
       const urlPeligrosa =
         (nombre === 'href' ||
           nombre === 'src' ||
           nombre === 'xlink:href' ||
           nombre === 'formaction') &&
         (valor.startsWith('javascript:') || valor.startsWith('data:text/html'))
-      if (!esLogoLocal && (nombre.startsWith('on') || nombre === 'srcdoc' || urlPeligrosa)) {
+      if (nombre.startsWith('on') || nombre === 'srcdoc' || urlPeligrosa) {
         elemento.removeAttribute(atributo.name)
       }
     })
@@ -66,7 +59,7 @@ export function sanitizarHtmlTicket(html: string): string {
 }
 
 /**
- * Si el SVG del logo no carga, oculta la imagen y muestra el nombre de la
+ * Si el logo no carga, oculta la imagen y muestra el nombre de la
  * tienda en su lugar. Funciona tanto en el visor React como en la ventana de
  * impresión (cada una tiene su propio `document`).
  */

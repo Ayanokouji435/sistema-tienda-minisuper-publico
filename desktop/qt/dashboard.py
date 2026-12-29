@@ -22,7 +22,7 @@ from PyQt5.QtWidgets import (
 
 from backend.formatos import format_table_cell_value, pretty_cols, safe_float, safe_int
 from backend.reportes import fetch_dashboard_metrics
-from desktop.qt.componentes import StatusBarLite, enhance_table_visuals
+from desktop.qt.componentes import APP_TITLE, StatusBarLite, enhance_table_visuals
 from desktop.qt.dialogos import show_error
 from desktop.qt.estilos import DARK_BORDER, DARK_FIELD, DARK_TEXT, PAGE_TITLE_STYLE
 from desktop.qt.tareas import DataWorker, start_coalesced_worker
@@ -350,7 +350,7 @@ class DashboardView(QWidget):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(12)
 
-        title = QLabel("📊 Mini Super Doña Delfi Y Don Martin")
+        title = QLabel(APP_TITLE)
         title.setStyleSheet(PAGE_TITLE_STYLE)
         root.addWidget(title)
 

@@ -26,6 +26,7 @@ import { useAuth } from '../../auth/AuthContext'
 import { inactividadExpirada, marcarActividad } from '../../auth/actividad'
 import type { AuthUser } from '../../types'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
+import { Actualizacion } from '../Actualizacion'
 import { ThemeToggle } from '../ui/ThemeToggle'
 import { rutaLogo, useIdentidad } from '../../Identidad'
 
@@ -192,13 +193,7 @@ export function AppShell() {
         }`}
       >
         <div className="flex items-center gap-3 px-5 py-6">
-          <div className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-2xl bg-white p-0.5 shadow-lg shadow-brand-900/40 ring-1 ring-white/20">
-            <img
-              src={rutaLogo(marca.logo_principal)}
-              alt=""
-              className="h-full w-full rounded-xl object-contain"
-            />
-          </div>
+          {marca.logo_principal && <img src={rutaLogo(marca.logo_principal)} alt="" className="h-11 w-11 shrink-0 object-contain" />}
           <div className="min-w-0">
             <p className="truncate text-sm font-bold text-white">{marca.nombre}</p>
             {marca.subtitulo && <p className="truncate text-[11px] text-slate-400">{marca.subtitulo}</p>}
@@ -302,11 +297,7 @@ export function AppShell() {
           >
             <Menu className="h-5 w-5" />
           </button>
-          <img
-            src={rutaLogo(marca.logo_secundario)}
-            alt={marca.nombre}
-            className="h-8 w-8 shrink-0 rounded-lg object-contain shadow-sm ring-1 ring-slate-200 lg:hidden"
-          />
+          {marca.logo_secundario && <img src={rutaLogo(marca.logo_secundario)} alt="" className="h-10 w-10 lg:hidden shrink-0 object-contain" />}
           <div className="min-w-0">
             <h1 className="truncate text-base font-bold text-ink-900 sm:text-lg">
               {TITULOS[location.pathname] ?? 'Sistema de gestión'}
@@ -343,6 +334,7 @@ export function AppShell() {
         </header>
 
         <main className="animar-entrada mx-auto max-w-[1500px] space-y-5 p-4 sm:p-7">
+          {esAdmin && <Actualizacion />}
           <Outlet />
         </main>
       </div>

@@ -91,13 +91,7 @@ export function LoginPage() {
         <div className="login-orb retrasado -bottom-32 -left-20 h-96 w-96 bg-sky-400/25" />
         <div className="login-orb right-1/3 top-1/2 h-52 w-52 bg-emerald-400/15" />
         <div className="relative flex items-center gap-4">
-          <div className="grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-white/95 p-1.5 shadow-2xl shadow-indigo-950/30 ring-1 ring-white/40 backdrop-blur">
-            <img
-              src={rutaLogo(marca.logo_principal)}
-              alt=""
-              className="h-full w-full rounded-xl object-contain"
-            />
-          </div>
+          {marca.logo_secundario && <img src={rutaLogo(marca.logo_secundario)} alt="" className="h-20 w-20 shrink-0 object-contain" />}
           <div className="min-w-0">
             <p className="break-words text-xl font-bold">{marca.nombre}</p>
             {marca.subtitulo && <p className="break-words text-sm text-white/60">{marca.subtitulo}</p>}
@@ -148,12 +142,9 @@ export function LoginPage() {
                 </div>
               </div>
               <div className="flex items-center gap-3 lg:mt-4 lg:justify-center">
-                <img
-                  src={rutaLogo(marca.logo_secundario)}
-                  alt={marca.nombre}
-                  className="h-12 w-12 shrink-0 rounded-xl object-contain shadow-sm ring-1 ring-slate-200 lg:hidden dark:ring-slate-600"
-                />
+                {marca.logo_secundario && <img src={rutaLogo(marca.logo_secundario)} alt="" className="h-10 w-10 lg:hidden shrink-0 object-contain" />}
                 <div className="min-w-0">
+                  <p className="mb-1 break-words font-semibold text-brand-600 lg:hidden">{marca.nombre}</p>
                   <h2 className="text-2xl font-bold text-ink-900 dark:text-white">Bienvenido de nuevo</h2>
                   <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Ingresa con tu cuenta para continuar</p>
                 </div>
