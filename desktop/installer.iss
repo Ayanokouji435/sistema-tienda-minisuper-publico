@@ -4,6 +4,10 @@
 #endif
 
 [Setup]
+#ifdef FirmaMiniSuper
+SignTool=MiniSuper
+SignedUninstaller=yes
+#endif
 SetupIconFile=tienda.ico
 AppMutex=Local\MiniSuper.Instalado
 AppId=MiniSuper.Desktop

@@ -33,7 +33,39 @@ En **Terminal → Ejecutar tarea**, selecciona **Sistema Tienda MiniSuper: Gener
 
 La versión 1.0.3 y las siguientes consultan el canal estable de GitHub al abrir el programa y cada seis horas. El programa comprueba la firma del manifiesto, la versión, el tamaño y el SHA-256 del instalador. Una descarga incompleta o que no supere la verificación se descarta. El dueño decide cuándo pulsar **Instalar actualización**. Al confirmar se cierra la ventana y se abre el instalador de Windows. Guarda tu trabajo y realiza un respaldo antes de hacerlo.
 
-Para publicar una nueva versión del canal oficial, el editor compila el instalador y ejecuta `python scripts/firmar_actualizacion.py` con `pywin32` y `cryptography` en su entorno de publicación. Debe usar la cuenta de Windows que protege la clave privada de ese canal. Al publicar la etiqueta `vX.Y.Z`, adjunta juntos `MiniSuper-Instalador.exe` y `actualizacion.json` desde `dist/instalador/`. Adjunta también `manual/Manual_Usuario_MiniSuper.pdf` para que se pueda consultar antes de instalar. El repositorio contiene solo la clave pública en `desktop/editor.pub`. La firma del manifiesto es independiente de la firma de código de Windows.
+### Firmar y publicar desde el equipo del editor
+
+Para distribuir el instalador desde GitHub, elige un certificado público de **firma de código para Windows** compatible con Microsoft SignTool y con el almacén personal de certificados de Windows. Pregunta al proveedor si su dispositivo USB o su servicio en la nube incluye un controlador que permita firmar con SignTool seleccionando el certificado por su huella. Esta automatización requiere esa compatibilidad.
+
+1. Completa la validación de identidad del proveedor. Instala su controlador y conecta el dispositivo o inicia sesión en su servicio. El certificado debe aparecer en **Personal → Certificados** del usuario o del equipo, con acceso a su clave privada.
+2. Usa la cuenta de Windows del editor que tiene la clave del canal en `%LOCALAPPDATA%\MiniSuper-Publicacion\editor.dpapi`. La aplicación comprueba ese canal con `desktop/editor.pub`. Conserva ambas claves al renovar el certificado de Windows.
+3. En un equipo de compilación nuevo instala las herramientas de firma del SDK de Windows, Inno Setup 6 y GitHub CLI. Ejecuta `gh auth login` con una cuenta autorizada para el repositorio. Después de preparar el entorno de compilación, ejecuta `.\.venv\Scripts\python.exe -m pip install -r scripts\requirements-publicacion.txt`.
+4. En VS Code abre **Terminal → Ejecutar tarea** y selecciona **Sistema Tienda MiniSuper: Comprobar firma de Windows**. Si hay un único certificado válido se selecciona automáticamente. Si el proveedor solicita un PIN o una aprobación, introdúcelo únicamente en su ventana.
+
+| Tarea de VS Code | Comando desde la raíz | Resultado |
+| --- | --- | --- |
+| Comprobar firma de Windows | `.\desktop\build.bat --comprobar` | Comprueba herramientas, acceso a GitHub, clave del canal y certificado. |
+| Generar instalador firmado | `.\desktop\build.bat --firmar` | Deja el paquete en `dist\firmados\vX.Y.Z-huella\` sin subir archivos. |
+| Firmar y publicar en GitHub | `.\desktop\build.bat --publicar` | Compila, firma, sube un borrador y lo publica como versión estable una vez verificado. |
+
+La compilación local habitual con `.\desktop\build.bat` sigue disponible sin certificado. Para publicar, ejecuta directamente la última tarea. No hace falta ejecutar antes la de generación firmada.
+
+**Si hay varios certificados**, en PowerShell consulta las huellas y elige la del editor para esa sesión. La huella identifica el certificado. La firma del archivo y el sello de tiempo usan SHA-256.
+
+```powershell
+Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
+    Select-Object Subject, Thumbprint, NotAfter
+$env:MINISUPER_CERT_SHA1 = 'HUELLA_DE_40_CARACTERES'
+.\desktop\build.bat --comprobar
+```
+
+Ejecuta el comando de firma en esa misma terminal. Evita copiar PIN, claves privadas o archivos de certificados al repositorio.
+
+**Antes de publicar**, comprueba que la versión de la API en `backend/app.py`, la de `frontend/package.json` y su archivo de bloqueo, y la de `desktop/installer.iss` coincidan. Usa una versión superior a la estable, comprueba el manual y sube los cambios a `main`. El comando de publicación exige que el árbol esté limpio y coincida con `main` en GitHub. Crea la etiqueta al publicar y rechaza etiquetas existentes.
+
+La automatización firma `MiniSuper.exe` antes de empaquetarlo. Inno Setup llama a la misma herramienta para firmar el desinstalador y el instalador. Cada firma debe superar la verificación de Windows, corresponder al editor seleccionado e incluir un sello de tiempo RFC 3161. Después se firma el manifiesto de actualización sobre el instalador definitivo.
+
+GitHub recibe `MiniSuper-Instalador.exe`, `actualizacion.json` y `Manual_Usuario_MiniSuper.pdf`. Si falla la carga o alguna huella SHA-256 difiere, revisa el borrador en GitHub antes de volver a publicar. La herramienta no reemplaza una versión estable existente.
 
 ## Instalación manual desde el código fuente
 

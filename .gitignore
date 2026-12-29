@@ -30,6 +30,7 @@ venv/
 !.env.example
 *.dpapi
 *.pfx
+*.p12
 *.key
 Accesos-empleados-*.txt
 identidad.json

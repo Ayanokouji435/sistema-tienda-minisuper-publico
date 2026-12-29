@@ -60,7 +60,11 @@ class PreparacionAutomaticaTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ))
         self.enterContext(patch.object(main, "INSTALADO", True))
         self.enterContext(patch.object(main, "configurar_logging"))
-        self.enterContext(patch("ctypes.windll", create=True))
+        # Click carga otras funciones de shell32 al iniciar Uvicorn en Windows.
+        if os.name == "nt":
+            self.enterContext(patch("ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID"))
+        else:
+            self.enterContext(patch("ctypes.windll", create=True))
         self.enterContext(patch.object(setup_runtime, "instancia_unica", return_value=True))
         self.enterContext(patch("sys.argv", ["MiniSuper.exe", "--configurar"]))
 

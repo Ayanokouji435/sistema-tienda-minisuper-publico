@@ -13,6 +13,33 @@
       "problemMatcher": []
     },
     {
+      "label": "Sistema Tienda MiniSuper: Comprobar firma de Windows",
+      "detail": "Comprueba las herramientas, la clave de actualización y el certificado sin firmar ni publicar.",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "desktop\\build.bat", "--comprobar"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Sistema Tienda MiniSuper: Generar instalador firmado",
+      "detail": "Compila y verifica los tres archivos en dist/firmados sin subirlos.",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "desktop\\build.bat", "--firmar"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Sistema Tienda MiniSuper: Firmar y publicar en GitHub",
+      "detail": "Publica una versión nueva de main en el canal estable. Incluye el instalador, el manifiesto y el manual.",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "desktop\\build.bat", "--publicar"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
       "label": "Sistema Tienda MiniSuper: Abrir instalador de Windows",
       "detail": "Abre el asistente donde se elige la carpeta de instalación.",
       "type": "process",

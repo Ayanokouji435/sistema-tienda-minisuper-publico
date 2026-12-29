@@ -1,0 +1,4 @@
+# Herramientas del editor de Windows, fuera de la aplicación distribuida.
+pyinstaller>=6
+pywin32>=306; sys_platform == "win32"
+cryptography>=46
