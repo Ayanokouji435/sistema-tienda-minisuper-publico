@@ -14,6 +14,7 @@ import {
   Package,
   Paintbrush,
   ShoppingCart,
+  Receipt,
   RefreshCcw,
   SlidersHorizontal,
   Tags,
@@ -58,9 +59,14 @@ const NAV: { titulo: string; items: NavItem[] }[] = [
     titulo: 'Operación',
     items: [
       { to: '/ventas', label: 'Ventas', icon: ShoppingCart, permisos: ['puede_crear_ventas', 'puede_ver_ventas'] },
+      { to: '/servicios', label: 'Servicios y CFDI', icon: Receipt, permisos: ['puede_crear_ventas'] },
+      { to: '/reservas', label: 'Apartados y envases', icon: Package, permisos: ['puede_crear_ventas'] },
+      { to: '/control', label: 'Asistencia y control', icon: ClipboardList },
       { to: '/turnos', label: 'Turnos de caja', icon: Clock3, permisos: ['puede_crear_ventas'] },
       { to: '/compras', label: 'Compras', icon: Truck, permisos: ['puede_crear_compras'] },
       { to: '/inventario?tab=productos', label: 'Inventario', icon: Package, permisos: ['puede_ver_stock'], tab: 'productos' },
+      { to: '/conteo', label: 'Conteo físico', icon: ClipboardList, permisos: ['puede_editar_inventario', 'puede_ajustar_inventario'] },
+      { to: '/precios', label: 'Precios y rotación', icon: Tags, adminOnly: true },
       { to: '/abasto', label: 'Lotes y reposición', icon: CalendarDays, permisos: ['puede_ver_stock'] },
       {
         to: '/inventario?tab=ajustes',
@@ -117,6 +123,11 @@ const TITULOS: Record<string, string> = {
   '/': 'Panel principal',
   '/reportes': 'Reportes',
   '/corte': 'Corte de caja',
+  '/conteo': 'Conteo físico',
+  '/precios': 'Precios y rotación',
+  '/reservas': 'Apartados y envases',
+  '/servicios': 'Servicios y CFDI',
+  '/control': 'Asistencia y control',
   '/turnos': 'Turnos de caja',
   '/finanzas': 'Finanzas',
   '/sucursales': 'Sucursales',
@@ -131,7 +142,7 @@ const TITULOS: Record<string, string> = {
 }
 
 export function AppShell() {
-  const { user, logout, bdConectada } = useAuth()
+  const { user, logout, bloquear, bdConectada } = useAuth()
   const { marca } = useIdentidad()
   const navigate = useNavigate()
   const location = useLocation()
@@ -144,26 +155,23 @@ export function AppShell() {
   // Cierre por inactividad compartido entre pestañas. El intervalo compara la
   // marca de localStorage para no cerrar una pestaña mientras otra sigue activa.
   useEffect(() => {
-    const tocar = () => marcarActividad()
-    const eventos = ['pointerdown', 'keydown', 'mousemove', 'touchstart', 'scroll', 'focus'] as const
-    eventos.forEach((evento) => window.addEventListener(evento, tocar, { passive: true }))
-    const id = window.setInterval(() => {
+    const revisar = () => {
       if (expirando.current || !inactividadExpirada()) return
       expirando.current = true
-      void logout()
-        .then(() => navigate('/login', { replace: true }))
-        .catch(() => {
-          // Si el servidor no pudo invalidar la cookie, no se simula la salida.
-          expirando.current = false
-          marcarActividad(true)
-          setErrorSalida('La sesión alcanzó el límite de inactividad, pero no se pudo cerrar. Revisa la conexión.')
-        })
-    }, 15_000)
+      void bloquear()
+    }
+    const tocar = () => {
+      revisar()
+      if (!expirando.current) marcarActividad()
+    }
+    const eventos = ['pointerdown', 'keydown', 'mousemove', 'touchstart', 'scroll', 'focus'] as const
+    eventos.forEach((evento) => window.addEventListener(evento, tocar, { passive: true }))
+    const id = window.setInterval(revisar, 15_000)
     return () => {
       window.clearInterval(id)
       eventos.forEach((evento) => window.removeEventListener(evento, tocar))
     }
-  }, [logout, navigate])
+  }, [bloquear])
 
   const estadoBd = bdConectada === null ? 'Verificando…' : bdConectada ? 'BD conectada' : 'Reconectando…'
   const migracionGranel = useApi<{
@@ -268,6 +276,8 @@ export function AppShell() {
               <p className="truncate text-[11px] text-slate-400">{user?.rol}</p>
             </div>
           </div>
+          <button className="w-full rounded-xl px-3 py-2 text-left text-sm text-slate-200 hover:bg-white/10"
+            type="button" onClick={() => void bloquear()}>Bloquear pantalla</button>
           <button
             type="button"
             onClick={cerrarSesion}

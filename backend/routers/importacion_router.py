@@ -13,7 +13,7 @@ from reportlab.graphics.barcode.code128 import Code128
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen.canvas import Canvas
 
-from .. import db
+from .. import db, productos
 from ..auth import Administrador
 from ..branding import leer_marca
 from ..excel import MARINO, preparar_hoja
@@ -124,10 +124,7 @@ def revisar(cur, producto):
         producto.categoria.encode("cp1252")
     except UnicodeError:
         raise HTTPException(422, "Revisa los caracteres del producto y la categoría.") from None
-    if producto.unidad == "granel" and producto.precio < 1:
-        raise HTTPException(422, "Verifica que el precio del granel esté expresado por kilogramo.")
-    if producto.unidad == "pieza" and producto.precio >= 1_000_000:
-        raise HTTPException(422, "El precio por pieza excede el límite de la caja.")
+    productos.validar_precio(producto.precio, producto.unidad)
     categoria = cur.execute(
         "SELECT id_categoria FROM dbo.categoria WITH (HOLDLOCK) WHERE nombre=? "
         "AND id_estatus=1 AND ISNULL(eliminado,0)=0", producto.categoria,

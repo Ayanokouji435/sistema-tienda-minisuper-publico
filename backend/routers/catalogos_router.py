@@ -16,12 +16,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..catalogos import CATALOGOS
-from .. import credenciales, db, lotes, permisos, telefonos, sql_comun
+from .. import credenciales, db, lotes, permisos, telefonos, sql_comun, productos
 from ..auth import UsuarioActual
 from ..errors import es_error_duplicado, mensaje_bd_seguro
 from ..schemas import IdRequest
 from ..seguridad import validar_password_nueva
-from ..utils import json_safe, ocultar_columnas, sql_listado, table_payload
+from ..utils import json_safe, sql_listado, tabla_productos, table_payload
 
 logger = logging.getLogger(__name__)
 
@@ -67,18 +67,15 @@ def listar(
     inactivos: bool = False,
     completo: bool = False,
 ) -> dict[str, Any]:
-    config = CATALOGOS.get(entidad)
-    if not config:
-        raise HTTPException(status_code=404, detail=f"Catalogo desconocido: {entidad}")
+    config = _config(entidad)
     sql = config["inactivos" if inactivos else "activos"]
     cols, rows = db.fetchall(sql_listado(sql, completo))
-    tabla = table_payload(cols, rows)
-    if entidad == "productos" and not permisos.permitido(user):
-        # El costo es informacion financiera: solo el DUENO recibe las columnas.
-        tabla = ocultar_columnas(tabla, {"precio_compra", "costo_promedio"})
-        if not permisos.permitido(user, "puede_ver_stock"):
-            tabla = ocultar_columnas(tabla, {"stock", "stock_minimo", "stock_maximo"})
-    return tabla
+    if entidad == "productos":
+        return tabla_productos(
+            cols, rows, ver_costos=permisos.permitido(user),
+            ver_stock=permisos.permitido(user, "puede_ver_stock"),
+        )
+    return table_payload(cols, rows)
 
 
 @router.post("/{entidad}/reactivar")
@@ -87,9 +84,7 @@ def reactivar(
     request: IdRequest,
     _user: Annotated[dict[str, Any], Depends(require_catalogo_escritura)],
 ) -> dict[str, Any]:
-    config = CATALOGOS.get(entidad)
-    if not config:
-        raise HTTPException(status_code=404, detail=f"Catalogo desconocido: {entidad}")
+    config = _config(entidad)
     _modificar_registro(
         entidad,
         request.id,
@@ -133,9 +128,9 @@ class ProductoPayload(_CatalogoPayload):
 
     nombre: str | None = Field(default=None, max_length=200)
     id_categoria: int | None = None
-    precio_compra: float | None = Field(default=None, ge=0)
-    precio_venta: float | None = Field(default=None, ge=0)
-    stock: int | None = Field(default=None, ge=0)
+    precio_compra: float | None = Field(default=None, ge=0, lt=10**10, multiple_of=0.01)
+    precio_venta: float | None = Field(default=None, ge=0, lt=10**10, multiple_of=0.01)
+    stock: int | None = Field(default=None, ge=0, le=2147483647)
     unidad_medida: str | None = Field(default=None, max_length=30)
     codigo_barras: str | None = Field(default=None, max_length=50)
     marca: str | None = Field(default=None, max_length=100)
@@ -336,10 +331,11 @@ ROLES_ASIGNABLES = ROLES_VALIDOS - {"DUENO"}
 # ---------------------------------------------------------------------------
 # Helpers internos
 # ---------------------------------------------------------------------------
-def _config(entidad: str) -> None:
-    """Valida que la entidad exista en el catalogo conocido."""
-    if entidad not in CATALOGOS:
+def _config(entidad: str) -> dict[str, Any]:
+    config = CATALOGOS.get(entidad)
+    if not config:
         raise HTTPException(status_code=404, detail=f"Catalogo desconocido: {entidad}")
+    return config
 
 
 def _fetchone(sql: str, params: tuple[Any, ...] = ()) -> Any:
@@ -570,6 +566,8 @@ def _normalizar(
                     status_code=400,
                     detail=f"El campo '{campo}' debe ser un número finito no negativo.",
                 )
+        if crear:
+            productos.validar_precio(datos["precio_venta"], datos.get("unidad_medida", "pieza"))
         if "fecha_caducidad" in datos and isinstance(datos["fecha_caducidad"], date):
             datos["fecha_caducidad"] = datos["fecha_caducidad"].isoformat()
         if "activo" in datos and datos["activo"] is not None:
@@ -916,18 +914,29 @@ def editar_registro(
                     detail="No hay campos editables en la petición (el nombre no se puede modificar).",
                 )
         datos, avisos = _normalizar(entidad, datos, crear=False, registro_id=id)
-        if entidad == "productos" and ("stock" in datos or "unidad_medida" in datos or not datos.get("activo", True)):
+        if entidad == "productos":
             actual = cur.execute(
-                "SELECT stock,unidad_medida FROM dbo.producto WITH (UPDLOCK,HOLDLOCK) WHERE id_producto=?", id,
+                "SELECT stock,unidad_medida,precio_venta FROM dbo.producto WITH (UPDLOCK,HOLDLOCK) WHERE id_producto=?", id,
             ).fetchone()
-            if actual and (not datos.get("activo", True) or datos.get("unidad_medida", actual.unidad_medida) != actual.unidad_medida):
+            cambia_unidad = actual and datos.get("unidad_medida", actual.unidad_medida) != actual.unidad_medida
+            if actual and (cambia_unidad or "precio_venta" in datos):
+                productos.validar_precio(datos.get("precio_venta", actual.precio_venta),
+                                         datos.get("unidad_medida", actual.unidad_medida))
+            if actual and (not datos.get("activo", True) or cambia_unidad):
                 _verificar_sin_existencias_externas(cur, id)
-            if actual and (datos.get("stock", actual.stock) != actual.stock or
-                           datos.get("unidad_medida", actual.unidad_medida) != actual.unidad_medida):
-                if cur.execute("SELECT 1 FROM dbo.lote_producto WHERE id_producto=? AND saldo>0", id).fetchone():
-                    raise HTTPException(409, "El producto tiene lotes. Usa Ajuste de inventario para cambiar existencias.")
-                if datos.get("stock", actual.stock) < actual.stock:
-                    lotes.proteger_reserva(cur, id, datos["stock"])
+            if cambia_unidad and cur.execute(
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM dbo.movimiento_inventario WHERE id_producto=?) "
+                "OR EXISTS (SELECT 1 FROM dbo.detalle_venta WHERE id_producto=?) "
+                "OR EXISTS (SELECT 1 FROM dbo.detalle_compra WHERE id_producto=?) "
+                "OR EXISTS (SELECT 1 FROM dbo.partida_pedido WHERE id_producto=?)", id, id, id, id,
+            ).fetchone():
+                raise HTTPException(409, "El producto ya tiene movimientos. Crea otro producto para usar una unidad diferente.")
+            if actual and datos.pop("stock", actual.stock) != actual.stock:
+                raise HTTPException(409, "Las existencias cambiaron. Actualiza el catálogo y usa Ajuste de inventario para modificar el stock.")
+            if cambia_unidad and cur.execute(
+                "SELECT 1 FROM dbo.lote_producto WHERE id_producto=? AND saldo>0", id,
+            ).fetchone():
+                raise HTTPException(409, "El producto tiene lotes. No puedes cambiar su unidad.")
         if entidad == "promociones":
             _editar_promocion(cur, id, datos)
         else:
@@ -936,15 +945,21 @@ def editar_registro(
                     status_code=400, detail="No hay campos válidos para actualizar."
                 )
             asignaciones = [f"{CAMPOS[entidad][campo]}=?" for campo in datos]
+            if entidad == "productos":
+                asignaciones.append("actualizado_por=?")
             if entidad in ACTUALIZADO_EN:
                 asignaciones.append("actualizado_en=SYSDATETIME()")
             if entidad == "empleados":
                 _autorizar_empleado(cur, _user, id, datos)
+                if any(c in datos for c in CAMPOS_PERMISO):
+                    actual = permisos.cuenta(id, cur=cur)
+                    if actual and any(bool(datos.get(c, actual[c])) != actual[c] for c in CAMPOS_PERMISO):
+                        cur.execute("DELETE FROM dbo.perfil_empleado WHERE id_empleado=?", id)
                 # También caducan las sesiones previas a un cambio de acceso.
                 asignaciones.append("password_actualizada_en=SYSUTCDATETIME()")
             cur.execute(
                 f"UPDATE {TABLAS[entidad]} SET {', '.join(asignaciones)} WHERE {ID_COLS[entidad]}=?;",
-                (*(datos[campo] for campo in datos), id),
+                (*datos.values(), *([_user["id_empleado"]] if entidad == "productos" else []), id),
             )
         return avisos
 

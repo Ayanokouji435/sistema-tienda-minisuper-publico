@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import client, { errorMessage, objectsToTable } from '../api/client'
+import client, { objectsToTable } from '../api/client'
+import { useAccion } from '../api/useAccion'
 import { useApi } from '../api/useApi'
 import { SectionCard } from './ui/SectionCard'
 import { DataTable } from './ui/DataTable'
@@ -13,28 +14,22 @@ type Datos = {
 export function Autorizaciones() {
   const consulta = useApi<Datos>('/api/autorizaciones')
   const [quitar, desactivar] = useState(false)
-  const [ocupado, guardar] = useState(false)
-  const [error, fallar] = useState('')
-  const [mensaje, avisar] = useState('')
+  const { ocupado, error, mensaje, avisar, fallar, ejecutar } = useAccion()
 
   async function enviar(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (ocupado) return
-    fallar('')
-    avisar('')
     const form = e.currentTarget
-    const f = new FormData(form)
-    if (!quitar && f.get('pin') !== f.get('repetir')) return fallar('Los dos PIN deben coincidir.')
-    guardar(true)
-    form.reset()
-    try {
+    await ejecutar(async () => {
+      const f = new FormData(form)
+      if (!quitar && f.get('pin') !== f.get('repetir')) return fallar('Los dos PIN deben coincidir.')
+      form.reset()
       await client.post('/api/autorizaciones/pin', {
         empleado: Number(f.get('empleado')), password: f.get('password'), pin: f.get('pin'), quitar,
       })
       avisar(quitar ? 'PIN desactivado.' : 'PIN guardado.')
       consulta.reload()
       desactivar(false)
-    } catch (e) { fallar(errorMessage(e)) } finally { guardar(false) }
+    })
   }
 
   if (consulta.error) return <ErrorState mensaje={consulta.error} onRetry={consulta.reload} />

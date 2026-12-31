@@ -5,10 +5,15 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 import pyodbc
+
+
+def centavos(valor: Decimal) -> Decimal:
+    """Redondeo comercial, incluido el medio centavo de una partida a granel."""
+    return valor.quantize(Decimal("0.01"), ROUND_HALF_UP)
 
 
 def numero_finito(valor: Any, mensaje: str, *, no_finito: str | None = None) -> Decimal:
@@ -64,6 +69,17 @@ def texto_excel_seguro(value: Any) -> Any:
 def table_payload(columns: Sequence[str], rows: Iterable[Sequence[Any]]) -> dict[str, Any]:
     clean_rows = [[json_safe(cell) for cell in row] for row in rows]
     return {"columns": [str(c) for c in columns], "rows": clean_rows, "total": len(clean_rows)}
+
+
+def tabla_productos(columns, rows, *, ver_costos: bool, ver_stock: bool) -> dict[str, Any]:
+    """Aplica en una sola pasada la visibilidad autorizada por cada consulta."""
+    tabla = table_payload(columns, rows)
+    ocultas = set()
+    if not ver_costos:
+        ocultas.update(("precio_compra", "costo_promedio"))
+    if not ver_stock:
+        ocultas.update(("stock", "stock_minimo", "stock_maximo"))
+    return ocultar_columnas(tabla, ocultas) if ocultas else tabla
 
 
 def ocultar_columnas(tabla: Mapping[str, Any], nombres: set[str]) -> dict[str, Any]:

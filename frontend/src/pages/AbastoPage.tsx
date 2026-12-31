@@ -1,3 +1,4 @@
+import { unidadCorta as unidad } from '../utils/cantidades'
 import { useState, type FormEvent } from 'react'
 import { RefreshCw } from 'lucide-react'
 import client, { errorMessage } from '../api/client'
@@ -28,7 +29,6 @@ interface Inventario {
   sin_lote: [number, string, string, number][]
 }
 
-function unidad(valor: string) { return valor === 'granel' ? 'g' : 'pzas.' }
 
 export function AbastoPage() {
   const { user, bdConectada } = useAuth()

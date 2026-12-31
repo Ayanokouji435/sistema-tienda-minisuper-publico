@@ -58,7 +58,7 @@ def filas_exportacion(columnas: Sequence[str], filas: Sequence) -> list[list]:
     return resultado
 
 
-def preparar_hoja(ws, marca: str, periodo: str) -> None:
+def preparar_hoja(ws, marca: str, periodo: str, pie: str = "") -> None:
     ws.sheet_view.showGridLines = False
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.paperSize = ws.PAPERSIZE_LETTER
@@ -69,6 +69,8 @@ def preparar_hoja(ws, marca: str, periodo: str) -> None:
     ws.oddHeader.left.text = marca[:65].replace("&", "&&")
     ws.oddHeader.right.text = "&A"
     ws.oddFooter.left.text = periodo + "  ·  MXN"
+    if pie:
+        ws.oddFooter.center.text = pie.replace("&", "&&")
     ws.oddFooter.right.text = "Página &P de &N"
     ws.sheet_properties.tabColor = VERDE
 
@@ -151,12 +153,13 @@ def libro_inventario(hoja: str, tabla: dict[str, Any], desde: str, hasta: str) -
     wb = Workbook()
     ws = wb.active
     ws.title = hoja
-    marca = leer_marca().titulo
+    identidad = leer_marca()
+    marca = identidad.titulo
     wb.properties.creator = marca
     periodo = fechas.get_cdmx_now().strftime("Generado el %d/%m/%Y")
     if desde or hasta:
         periodo = f"{formatos.format_fecha_mx(desde) or 'Inicio'} a {formatos.format_fecha_mx(hasta) or 'hoy'}"
-    preparar_hoja(ws, marca, periodo)
+    preparar_hoja(ws, marca, periodo, identidad.pie_reporte)
     columnas = tabla["columns"]
     escribir_detalle(ws, 0, columnas, filas_exportacion(columnas, tabla["rows"]), False)
     buffer = io.BytesIO()

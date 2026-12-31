@@ -66,7 +66,7 @@
       "label": "Sistema Tienda MiniSuper: 03 Instalar dependencias Python",
       "detail": "Crea el entorno si falta e instala backend/requirements.txt.",
       "type": "shell",
-      "command": "if (-not (Test-Path .venv\\Scripts\\python.exe)) { python -m venv .venv }; .venv\\Scripts\\python.exe -m pip install -r backend\\requirements.txt",
+      "command": "if (-not (Test-Path .venv\\Scripts\\python.exe)) { python -m venv .venv }; .venv\\Scripts\\python.exe -m pip install 'pip>=26.2'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .venv\\Scripts\\python.exe -m pip install -r backend\\requirements.txt",
       "problemMatcher": []
     },
     {
@@ -85,7 +85,7 @@
       "label": "Sistema Tienda MiniSuper: 05 Instalar dependencias Frontend",
       "detail": "Descarga las librerías de React/Vite.",
       "type": "shell",
-      "command": "npm install",
+      "command": "npm ci",
       "options": { "cwd": "${workspaceFolder}/frontend" },
       "problemMatcher": []
     },

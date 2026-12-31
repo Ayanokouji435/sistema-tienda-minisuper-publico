@@ -61,6 +61,16 @@ class ActualizacionesTest(unittest.TestCase):
             self.assertFalse(self.gestor.archivo.exists())
             self.assertEqual(list(self.gestor.archivo.parent.iterdir()), [])
 
+    def test_cancelar_actualizacion_si_falla_prueba_del_respaldo(self):
+        with self.canal(self.payload):
+            self.gestor.comprobar()
+        def fallo():
+            raise RuntimeError("Sin espacio")
+        with self.assertRaises(RuntimeError):
+            self.gestor.solicitar("1.0.10", fallo)
+        self.cerrar.assert_not_called()
+        self.assertFalse(self.gestor.solicitada)
+
     def test_solo_version_posterior(self):
         for instalada in ("1.0.10", "1.1.0"):
             self.gestor.actual = instalada

@@ -11,6 +11,7 @@ import {
   normalizarPromocion,
   TIPOS_UNIDAD_COMPRA,
   PRESENTACIONES,
+  detalleProducto,
   type ItemCarrito,
   type ProductoCarrito,
   type PromocionActiva,
@@ -134,28 +135,24 @@ export function CartPanel({
     )
   }, [productos, busqueda])
 
-  // Tras guardar se limpia la captura y se devuelve el foco al campo
-  // del lector de código de barras.
-  useEffect(() => {
-    if (!resetKey) return
+  function cancelarEscaneo() {
     if (temporizadorEscaneo.current !== null) {
       window.clearTimeout(temporizadorEscaneo.current)
       temporizadorEscaneo.current = null
     }
+  }
+
+  // Tras guardar se limpia la captura y se devuelve el foco al lector.
+  useEffect(() => {
+    if (!resetKey) return
+    cancelarEscaneo()
     setBusqueda('')
     setMensajeEscaneo('')
     busquedaRef.current?.focus()
     busquedaRef.current?.select()
   }, [resetKey])
 
-  useEffect(
-    () => () => {
-      if (temporizadorEscaneo.current !== null) {
-        window.clearTimeout(temporizadorEscaneo.current)
-      }
-    },
-    [],
-  )
+  useEffect(() => cancelarEscaneo, [])
 
   function enfocarLector() {
     busquedaRef.current?.focus()
@@ -218,10 +215,7 @@ export function CartPanel({
   function cambiarBusqueda(valor: string) {
     setBusqueda(valor)
     if (mensajeEscaneo) setMensajeEscaneo('')
-    if (temporizadorEscaneo.current !== null) {
-      window.clearTimeout(temporizadorEscaneo.current)
-      temporizadorEscaneo.current = null
-    }
+    cancelarEscaneo()
     if (esCodigoEscaneable(valor)) {
       temporizadorEscaneo.current = window.setTimeout(() => {
         temporizadorEscaneo.current = null
@@ -234,10 +228,7 @@ export function CartPanel({
   function manejarEnterBusqueda(evento: KeyboardEvent<HTMLInputElement>) {
     if (evento.key !== 'Enter') return
     evento.preventDefault()
-    if (temporizadorEscaneo.current !== null) {
-      window.clearTimeout(temporizadorEscaneo.current)
-      temporizadorEscaneo.current = null
-    }
+    cancelarEscaneo()
     procesarLectura(busqueda, false)
   }
 
@@ -263,8 +254,7 @@ export function CartPanel({
       client
         .get<PromocionActiva>('/api/ventas/promociones-activas', {
           params: {
-            id_producto: item.idProducto,
-            cantidad: item.cantidad,
+            ...detalleProducto(item),
             precio: item.precio,
             unidad: item.esGranel ? 'granel' : item.unidadMedida,
           },
@@ -413,6 +403,7 @@ export function CartPanel({
         ) : (
           <div className="scroll-thin mt-3 max-h-72 space-y-2 overflow-y-auto pr-1">
             {items.map((item) => {
+              const tarifa = !esCompra && !item.esGranel ? productos.find(p => p.id === item.idProducto) : undefined
               const excedeStock = !esCompra && item.cantidad > item.stock
               const paquete = esCompra && !item.esGranel && PRESENTACIONES.includes(item.tipoUnidadCompra)
               const importe = importeLinea(
@@ -464,6 +455,15 @@ export function CartPanel({
                     </button>
                   </div>
 
+                  {tarifa && !!(tarifa.minimo || tarifa.caja || tarifa.paquete) && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    {[['Paquete', tarifa.paquete], ['Caja', tarifa.caja]].map(([nombre, valor]) => {
+                      const n = Number(valor)
+                      if (!n) return null
+                      return <button type="button" className="btn btn-ghost !py-1 !text-xs" key={nombre}
+                        disabled={item.stock < n} onClick={() => onCambiarCantidad(item.idProducto, n)}>{nombre} · {n} piezas</button>
+                    })}
+                    {!!tarifa.minimo && <span>Mayoreo · {dinero(tarifa.mayoreo)} c/u desde {tarifa.minimo} piezas</span>}
+                  </div>}
                   {excedeStock && (
                     <p className="mt-1 text-xs font-semibold text-rose-600">
                       Stock insuficiente: solo hay {item.stock}
@@ -499,7 +499,7 @@ export function CartPanel({
                         id={`precio-${item.idProducto}`}
                         type="number"
                         min="0"
-                        step="0.01"
+                        step={esCompra ? '0.000001' : '0.01'}
                         className="input !px-2 !py-1.5"
                         value={item.precio}
                         max={!esCompra && !puedeEditarPrecio ? productos.find(p => p.id === item.idProducto)?.precioVenta : undefined}

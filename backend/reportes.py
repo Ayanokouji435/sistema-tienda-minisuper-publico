@@ -1,38 +1,46 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 
-from backend import sql_comun
+from decimal import Decimal
+
+from backend import inventario
+from backend.utils import centavos
 from backend.db import fetchall, fetchone
-from backend.fechas import get_cdmx_now, percent_change
+from backend.fechas import daterange_to_str, get_cdmx_now, percent_change, previous_period_range
 from backend.formatos import safe_float, safe_int
 
 
 def _mas_vendidos(desde: str, hasta: str, limite: int):
     return fetchall(
         """
-        SELECT TOP (?) p.nombre, SUM(d.cantidad) AS cantidad, SUM(d.total_linea) AS monto,
-               p.unidad_medida
-        FROM dbo.v_partidas_netas d
-        JOIN dbo.producto p ON p.id_producto = d.id_producto
-        WHERE d.fecha >= CAST(? AS date) AND d.fecha < DATEADD(day, 1, CAST(? AS date))
-        GROUP BY p.id_producto, p.nombre, p.unidad_medida
-        HAVING SUM(d.cantidad)>0
+        WITH ventas AS (
+            SELECT id_producto, SUM(CONVERT(bigint, cantidad)) AS cantidad, SUM(total_linea) AS monto
+            FROM dbo.v_partidas_netas
+            WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date))
+            GROUP BY id_producto
+        )
+        SELECT TOP (?) p.nombre, v.cantidad, v.monto, p.unidad_medida
+        FROM ventas v JOIN dbo.producto p ON p.id_producto = v.id_producto
+        WHERE v.cantidad > 0
         ORDER BY monto DESC, p.id_producto;
     """,
-        (limite, desde, hasta),
+        (desde, hasta, limite),
     )
 
 
 def fetch_sales_summary(fecha_ini: str, fecha_fin: str):
     """Obtiene resumen de ventas para el periodo indicado: total, transacciones, ticket promedio, método de pago más usado, utilidad bruta y top 10 productos."""
     total_row = fetchone(
-        "SELECT ISNULL(SUM(total),0), ISNULL(SUM(transacciones),0) FROM dbo.v_ventas_netas WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date));",
+        """SELECT ISNULL(SUM(total),0), ISNULL(SUM(transacciones),0),
+                  ISNULL(SUM(CASE WHEN transacciones=1 THEN total ELSE 0 END),0),
+                  ISNULL(SUM(CASE WHEN transacciones=0 THEN -total ELSE 0 END),0)
+           FROM dbo.v_ventas_netas WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date));""",
         (fecha_ini, fecha_fin),
     )
     total = safe_float(total_row[0] if total_row else 0)
     trans = safe_int(total_row[1] if total_row else 0)
-    avg = total / trans if trans else 0.0
+    avg = promedio_ticket(total, trans)
     mp_row = fetchone(
         "SELECT TOP 1 metodo_pago, COUNT(*) c FROM dbo.v_pagos_venta WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date)) GROUP BY metodo_pago ORDER BY c DESC, metodo_pago;",
         (fecha_ini, fecha_fin),
@@ -40,15 +48,16 @@ def fetch_sales_summary(fecha_ini: str, fecha_fin: str):
     metodo = str(mp_row[0]) if mp_row and mp_row[0] else "N/D"
     utilidad_row = fetchone(
         """
-        SELECT ROUND(ISNULL(SUM(d.costo),0),2) FROM dbo.v_costo_neto d
-        WHERE d.fecha >= CAST(? AS date) AND d.fecha < DATEADD(day, 1, CAST(? AS date));
+        SELECT ISNULL(SUM(costo),0) FROM dbo.costos_periodo(CAST(? AS date),DATEADD(day,1,CAST(? AS date)));
     """,
         (fecha_ini, fecha_fin),
     )
-    utilidad = round(total - safe_float(utilidad_row[0]), 2)
+    utilidad = float(Decimal(str(total)) - Decimal(str(utilidad_row[0])))
     top_cols, top_rows = _mas_vendidos(fecha_ini, fecha_fin, 10)
     return {
         "total": total,
+        "bruto": safe_float(total_row[2]),
+        "devoluciones": safe_float(total_row[3]),
         "transacciones": trans,
         "ticket_promedio": avg,
         "metodo_pago": metodo,
@@ -56,6 +65,12 @@ def fetch_sales_summary(fecha_ini: str, fecha_fin: str):
         "top_rows": top_rows,
         "utilidad": utilidad,
     }
+
+
+def promedio_ticket(total, transacciones):
+    if not transacciones:
+        return 0.0
+    return float(centavos(Decimal(str(total)) / transacciones))
 
 
 def fetch_purchase_summary(fecha_ini: str, fecha_fin: str):
@@ -72,8 +87,8 @@ def fetch_purchase_summary(fecha_ini: str, fecha_fin: str):
         FROM dbo.compra c
         LEFT JOIN dbo.proveedor p ON p.id_proveedor = c.id_proveedor
         WHERE c.fecha >= CAST(? AS date) AND c.fecha < DATEADD(day, 1, CAST(? AS date))
-        GROUP BY p.nombre
-        ORDER BY SUM(c.total) DESC;
+        GROUP BY c.id_proveedor, p.nombre
+        ORDER BY SUM(c.total) DESC, c.id_proveedor;
     """,
         (fecha_ini, fecha_fin),
     )
@@ -84,16 +99,15 @@ def fetch_inventory_summary(fecha_ini: str, fecha_fin: str):
     """Obtiene resumen de inventario: productos con stock bajo, sin movimiento
     en el periodo y valor total del inventario."""
     low_cols, low_rows = fetchall(
-        "SELECT id_producto, nombre, stock, precio_venta, unidad_medida FROM dbo.producto "
-        "WHERE ISNULL(eliminado,0)=0 "
-        "AND stock <= CASE WHEN ISNULL(stock_minimo,0) > 0 THEN stock_minimo ELSE 5 END "
+        "SELECT id_producto, nombre, stock, precio_venta, unidad_medida, stock_minimo FROM dbo.producto p "
+        f"WHERE {inventario.VIGENTE} AND (p.stock=0 OR ({inventario.BAJO})) "
         "ORDER BY stock ASC, nombre;"
     )
     no_move_cols, no_move_rows = fetchall(
-        """
+        f"""
         SELECT p.id_producto, p.nombre, p.stock, p.unidad_medida
         FROM dbo.producto p
-        WHERE ISNULL(p.eliminado,0)=0 AND NOT EXISTS (
+        WHERE {inventario.VIGENTE} AND NOT EXISTS (
             SELECT 1 FROM dbo.detalle_venta d
             JOIN dbo.venta v ON v.id_venta = d.id_venta
             WHERE d.id_producto = p.id_producto AND v.fecha >= CAST(? AS date)
@@ -109,10 +123,10 @@ def fetch_inventory_summary(fecha_ini: str, fecha_fin: str):
         (fecha_ini, fecha_fin, fecha_ini, fecha_fin),
     )
     value_row = fetchone(
-        "SELECT ISNULL(SUM(CASE WHEN LOWER(ISNULL(unidad_medida,'pieza'))='granel' "
+        "SELECT ROUND(ISNULL(SUM(CASE WHEN LOWER(ISNULL(unidad_medida,'pieza'))='granel' "
         "THEN (ISNULL(stock,0)/1000.0) * ISNULL(precio_venta,0) "
-        "ELSE ISNULL(stock,0) * ISNULL(precio_venta,0) END),0) "
-        "FROM dbo.producto WHERE ISNULL(eliminado,0)=0;"
+        "ELSE ISNULL(stock,0) * ISNULL(precio_venta,0) END),0),2) "
+        f"FROM dbo.producto p WHERE {inventario.VIGENTE};"
     )
     total_value = safe_float(value_row[0] if value_row else 0)
     return {
@@ -136,33 +150,59 @@ def fetch_cash_summary(fecha_ini: str, fecha_fin: str):
     """,
         (fecha_ini, fecha_fin),
     )
-    total = sum(safe_float(r[1]) for r in rows)
+    total = float(sum(Decimal(str(r[1])) for r in rows))
     return {"cols": cols, "rows": rows, "total": total}
+
+
+def _secciones_reporte():
+    return {
+        "ventas": ("sales", fetch_sales_summary),
+        "compras": ("purchases", fetch_purchase_summary),
+        "inventario": ("inventory", fetch_inventory_summary),
+        "corte": ("cash", fetch_cash_summary),
+    }
+
+
+def resumen_seccion(tipo: str, desde: str, hasta: str):
+    _, consulta = _secciones_reporte()[tipo]
+    return consulta(desde, hasta)
+
+
+def datos_reporte(desde: str, hasta: str, tipo: str = "reporte"):
+    """Comparativo completo o solo las consultas necesarias para una sección."""
+    datos = {
+        clave: consulta(desde, hasta)
+        for nombre, (clave, consulta) in _secciones_reporte().items()
+        if tipo in (nombre, "reporte")
+    }
+    if tipo == "reporte":
+        anterior = previous_period_range(date.fromisoformat(desde), date.fromisoformat(hasta))
+        inicio, fin = daterange_to_str(*anterior)
+        datos.update(anterior_desde=inicio, anterior_hasta=fin, cash_prev=fetch_cash_summary(inicio, fin))
+    return datos
+
+
+def variacion_caja(actual, anterior) -> float | None:
+    return percent_change(float(actual.get("total") or 0), float(anterior.get("total") or 0))
 
 
 def metricas_stock() -> dict[str, int]:
     """Conteos de inventario sin consultar ventas, utilidad ni caja."""
-    bajo = fetchone(
-        "SELECT COUNT(*) FROM dbo.producto "
-        "WHERE ISNULL(eliminado,0)=0 AND stock > 0 AND stock <= "
-        "CASE WHEN ISNULL(stock_minimo,0) > 0 THEN stock_minimo ELSE 5 END;"
-    )
-    agotado = fetchone(
-        "SELECT COUNT(*) FROM dbo.producto WHERE ISNULL(eliminado,0)=0 AND stock=0;"
-    )
-    return {
-        "stock_bajo": safe_int((bajo or [0])[0]),
-        "agotados": safe_int((agotado or [0])[0]),
-    }
+    bajo, agotado = fetchone(f"""
+        SELECT COUNT(CASE WHEN {inventario.BAJO} THEN 1 END),
+               COUNT(CASE WHEN p.stock=0 THEN 1 END)
+        FROM dbo.producto p WHERE {inventario.VIGENTE};
+    """)
+    return {"stock_bajo": safe_int(bajo), "agotados": safe_int(agotado)}
 
 
-def _total_ventas_dia(dia: str) -> float:
-    fila = fetchone(
-        "SELECT ISNULL(SUM(total),0) FROM dbo.v_ventas_netas "
+def ventas_del_corte(desde: str, hasta: str):
+    cantidad, primera, ultima = fetchone(
+        "SELECT COUNT(*), MIN(fecha), MAX(fecha) FROM dbo.venta "
         "WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date));",
-        (dia, dia),
+        (desde, hasta),
     )
-    return safe_float(fila[0] if fila else 0)
+    return cantidad, (primera, ultima)
 
 
 def fetch_dashboard_metrics():
@@ -170,17 +210,6 @@ def fetch_dashboard_metrics():
     today = get_cdmx_now().date()
     yesterday = today - timedelta(days=1)
     h1, h2 = today.isoformat(), yesterday.isoformat()
-    sold_today = _total_ventas_dia(h1)
-    sold_yesterday = _total_ventas_dia(h2)
-    sales_count = safe_int(
-        (
-            fetchone(
-                sql_comun.CONTAR_VENTAS,
-                (h1, h1),
-            )
-            or [0]
-        )[0]
-    )
     stock = metricas_stock()
     ult_cols, ult_rows = fetchall(
         """
@@ -197,7 +226,7 @@ def fetch_dashboard_metrics():
     start_7 = today - timedelta(days=6)
     _, daily_rows = fetchall(
         """
-        SELECT CAST(fecha AS date) AS fecha, ISNULL(SUM(total),0) AS total
+        SELECT CAST(fecha AS date) AS fecha, SUM(total) AS total, SUM(transacciones) AS tickets
         FROM dbo.v_ventas_netas
         WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date))
         GROUP BY CAST(fecha AS date)
@@ -205,22 +234,17 @@ def fetch_dashboard_metrics():
     """,
         (start_7.isoformat(), today.isoformat()),
     )
-    day_map = {str(r[0]): safe_float(r[1]) for r in daily_rows}
+    day_map = {str(dia): (safe_float(total), safe_int(tickets)) for dia, total, tickets in daily_rows}
+    sold_today, sales_count = day_map.get(h1, (0.0, 0))
+    sold_yesterday = day_map.get(h2, (0.0, 0))[0]
     chart_week = []
     for i in range(7):
         d = start_7 + timedelta(days=i)
-        chart_week.append((d.strftime("%d/%m"), day_map.get(d.isoformat(), 0.0)))
+        chart_week.append((d.strftime("%d/%m"), day_map.get(d.isoformat(), (0.0, 0))[0]))
 
-    pay_cols, pay_rows = fetchall(
-        """
-        SELECT ISNULL(metodo_pago,'N/D') AS metodo_pago, ISNULL(SUM(total),0) AS total
-        FROM dbo.v_caja_neta
-        WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date))
-        GROUP BY metodo_pago
-        ORDER BY metodo_pago;
-    """,
-        (h1, h1),
-    )
+    caja = fetch_cash_summary(h1, h1)
+    pay_cols = caja["cols"]
+    pay_rows = [("N/D" if metodo is None else metodo, total) for metodo, total in caja["rows"]]
     if not pay_rows:
         pay_cols = ["metodo_pago", "total"]
         pay_rows = [("Sin ventas", 0.0)]
@@ -231,8 +255,10 @@ def fetch_dashboard_metrics():
 
     return {
         "total_hoy": sold_today,
+        "fecha_operativa": h1,
         "comparativa_pct": percent_change(sold_today, sold_yesterday),
         "ventas_hoy": sales_count,
+        "ticket_promedio": promedio_ticket(sold_today, sales_count),
         **stock,
         "ult_cols": ult_cols,
         "ult_rows": ult_rows,

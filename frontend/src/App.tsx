@@ -6,6 +6,11 @@ import { AppShell, tienePermiso } from './components/layout/AppShell'
 import { CatalogosPage } from './pages/CatalogosPage'
 import { ComprasPage, VentasPage } from './pages/OperacionesPage'
 import { CortePage } from './pages/CortePage'
+import { ReservasPage } from './pages/ReservasPage'
+import { PreciosPage } from './pages/PreciosPage'
+import { ConteoPage } from './pages/ConteoPage'
+import { ServiciosPage } from './pages/ServiciosPage'
+import { ControlPage } from './pages/ControlPage'
 import { TurnosPage } from './pages/TurnosPage'
 import { FinanzasPage } from './pages/FinanzasPage'
 import { SucursalesPage } from './pages/SucursalesPage'
@@ -91,6 +96,11 @@ export default function App() {
           path="abasto"
           element={<RequirePermission permisos={['puede_ver_stock']}><AbastoPage /></RequirePermission>}
         />
+        <Route path="servicios" element={<RequirePermission permisos={['puede_crear_ventas']}><ServiciosPage /></RequirePermission>} />
+        <Route path="reservas" element={<RequirePermission permisos={['puede_crear_ventas']}><ReservasPage /></RequirePermission>} />
+        <Route path="precios" element={<RequirePermission adminOnly><PreciosPage /></RequirePermission>} />
+        <Route path="conteo" element={<RequirePermission permisos={['puede_editar_inventario', 'puede_ajustar_inventario']}><ConteoPage /></RequirePermission>} />
+        <Route path="control" element={<ControlPage />} />
         <Route
           path="turnos"
           element={<RequirePermission permisos={['puede_crear_ventas']}><TurnosPage /></RequirePermission>}

@@ -210,7 +210,7 @@ def validar_password_nueva(
         )
 
 
-# Permisos del registro publico (legado RegisterWindow): solo consultar productos y stock.
+# Permisos del registro público: solo consultar productos y stock.
 INSERT_REGISTRO = """
     INSERT INTO dbo.empleado(
         nombre, usuario, [password], password_hash, rol,
@@ -236,7 +236,7 @@ def registro_publico_activo() -> bool:
 
 
 def registrar_consulta(nombre: str, usuario: str, password: str, confirmar: str) -> None:
-    """Ambas interfaces crean exclusivamente cuentas de consulta."""
+    """El registro público crea exclusivamente cuentas de consulta."""
     if not registro_publico_activo():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

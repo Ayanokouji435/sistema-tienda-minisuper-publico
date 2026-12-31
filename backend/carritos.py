@@ -32,18 +32,18 @@ class Borrador(BaseModel):
 def listar(empleado):
     with db.sql_cursor() as cur:
         filas = cur.execute(
-            "SELECT s.id,s.revision,s.fecha,s.cliente,c.nombre,s.detalle "
+            "SELECT s.id,s.revision,s.fecha,s.cliente,c.nombre,s.detalle,JSON_VALUE(s.cotizacion,'$.total') cotizado "
             "FROM dbo.carrito_suspendido s LEFT JOIN dbo.cliente c ON c.id_cliente=s.cliente "
             "WHERE s.empleado=? AND s.estado='SUSPENDIDO' ORDER BY s.fecha DESC", empleado,
         ).fetchall()
         return [
             dict(id=str(f.id), revision=f.revision, fecha=f.fecha.isoformat(), cliente=f.cliente,
-                 nombre=f.nombre or "Público general", detalle=json.loads(f.detalle))
+                 nombre=f.nombre or "Público general", detalle=json.loads(f.detalle), cotizado=f.cotizado)
             for f in filas
         ]
 
 
-def guardar(datos, empleado):
+def guardar(datos, empleado, *, cotizar=None):
     ids = {p.id_producto for p in datos.detalle}
     if len(ids) != len(datos.detalle):
         raise HTTPException(422, "Revisa los productos repetidos.")
@@ -59,24 +59,26 @@ def guardar(datos, empleado):
             "AND id_producto IN (SELECT TRY_CAST(value AS INT) FROM OPENJSON(?))", json.dumps(list(ids)),
         ).fetchval() != len(ids):
             raise HTTPException(409, "Hay productos que ya no están activos.")
+        cotizacion = json.dumps(cotizar(cur, datos)) if cotizar else None
         previo = cur.execute(
-            "SELECT empleado,estado,revision,detalle,cliente FROM dbo.carrito_suspendido WITH (UPDLOCK,HOLDLOCK) "
+            "SELECT empleado,estado,revision,detalle,cliente,cotizacion FROM dbo.carrito_suspendido WITH (UPDLOCK,HOLDLOCK) "
             "WHERE id=?", str(datos.id),
         ).fetchone()
         if previo and previo.empleado == empleado and previo.estado == "SUSPENDIDO":
-            if previo.revision == datos.revision + 1 and previo.cliente == datos.cliente and previo.detalle == detalle:
+            if (previo.revision == datos.revision + 1 and previo.cliente == datos.cliente
+                    and previo.detalle == detalle and previo.cotizacion == cotizacion):
                 return {"revision": previo.revision}
             if previo.revision == datos.revision:
                 cur.execute(
-                    "UPDATE dbo.carrito_suspendido SET cliente=?,detalle=?,fecha=?,revision=revision+1 WHERE id=?",
-                    datos.cliente, detalle, get_cdmx_now_naive(), str(datos.id),
+                    "UPDATE dbo.carrito_suspendido SET cliente=?,detalle=?,cotizacion=?,fecha=?,revision=revision+1 WHERE id=?",
+                    datos.cliente, detalle, cotizacion, get_cdmx_now_naive(), str(datos.id),
                 )
                 return {"revision": datos.revision + 1}
         if previo or datos.revision:
             raise HTTPException(409, "El carrito cambió. Actualiza la lista antes de continuar.")
         cur.execute(
-            "INSERT dbo.carrito_suspendido(id,empleado,cliente,fecha,detalle) VALUES (?,?,?,?,?)",
-            str(datos.id), empleado, datos.cliente, get_cdmx_now_naive(), detalle,
+            "INSERT dbo.carrito_suspendido(id,empleado,cliente,fecha,detalle,cotizacion) VALUES (?,?,?,?,?,?)",
+            str(datos.id), empleado, datos.cliente, get_cdmx_now_naive(), detalle, cotizacion,
         )
         return {"revision": 1}
 
@@ -124,6 +126,6 @@ def preparar_orden(cur, empleado, referencia, cliente, detalle):
         finalizar(cur, empleado, referencia, "ORDEN")
         partidas = [{"id_producto": p["id_producto"], "cantidad": p["cantidad"]} for p in detalle]
         cur.execute(
-            "UPDATE dbo.carrito_suspendido SET detalle=?,cliente=? WHERE id=?",
+            "UPDATE dbo.carrito_suspendido SET detalle=?,cliente=?,cotizacion=NULL WHERE id=?",
             json.dumps(partidas), cliente, str(referencia.id),
         )

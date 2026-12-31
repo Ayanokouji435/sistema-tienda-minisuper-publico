@@ -17,6 +17,13 @@ def schema_seems_ready() -> bool:
                 OBJECT_ID('dbo.producto','U') IS NOT NULL AND
                 OBJECT_ID('dbo.venta','U') IS NOT NULL AND
                 OBJECT_ID('dbo.app_config','U') IS NOT NULL AND
+                COL_LENGTH('dbo.empleado','password_actualizada_en') IS NOT NULL AND
+                OBJECT_ID('dbo.auth_auditoria','U') IS NOT NULL AND
+                OBJECT_ID('dbo.auth_throttle','U') IS NOT NULL AND
+                OBJECT_ID('dbo.trg_detalle_venta_lock','TR') IS NOT NULL AND
+                OBJECT_ID('dbo.trg_detalle_compra_lock','TR') IS NOT NULL AND
+                OBJECT_ID('dbo.trg_historial_precio','TR') IS NOT NULL AND
+                COL_LENGTH('dbo.compra','numero_factura')>=1000 AND
                 COL_LENGTH('dbo.empleado','password_hash') IS NOT NULL AND
                 OBJECT_ID('dbo.v_movimientos_inventario','V') IS NOT NULL AND
                 OBJECT_ID('dbo.v_pagos_venta','V') IS NOT NULL AND
@@ -25,12 +32,31 @@ def schema_seems_ready() -> bool:
                 OBJECT_ID('dbo.v_saldos_turno','V') IS NOT NULL AND
                 OBJECT_ID('dbo.lote_producto','U') IS NOT NULL AND
                 OBJECT_ID('dbo.v_costo_neto','V') IS NOT NULL AND
+                OBJECT_ID('dbo.costos_periodo','IF') IS NOT NULL AND
+                OBJECT_ID('dbo.v_costo_producto','V') IS NOT NULL AND
                 OBJECT_ID('dbo.autorizacion_precio','U') IS NOT NULL AND
                 OBJECT_ID('dbo.v_monedero','V') IS NOT NULL AND
                 OBJECT_ID('dbo.traspaso','U') IS NOT NULL AND
                 OBJECT_ID('dbo.reembolso_proveedor','U') IS NOT NULL AND
                 COL_LENGTH('dbo.orden_cobro','terminal_point') IS NOT NULL AND
                 OBJECT_ID('dbo.cfdi_venta','U') IS NOT NULL AND
+                OBJECT_ID('dbo.factura_compra','U') IS NOT NULL AND
+                OBJECT_ID('dbo.pedido_compra','U') IS NOT NULL AND
+                OBJECT_ID('dbo.servicio_caja','U') IS NOT NULL AND
+                OBJECT_ID('dbo.timbrado','U') IS NOT NULL AND
+                OBJECT_ID('dbo.tienda_local','U') IS NOT NULL AND
+                OBJECT_ID('dbo.apartado','U') IS NOT NULL AND
+                OBJECT_ID('dbo.envase','U') IS NOT NULL AND
+                OBJECT_ID('dbo.tarifa_venta','U') IS NOT NULL AND
+                COL_LENGTH('dbo.carrito_suspendido','cotizacion') IS NOT NULL AND
+                OBJECT_ID('dbo.meta_venta','U') IS NOT NULL AND
+                OBJECT_ID('dbo.reporte_periodico','U') IS NOT NULL AND
+                OBJECT_ID('dbo.pin_acceso','U') IS NOT NULL AND
+                OBJECT_ID('dbo.sesion_bloqueada','U') IS NOT NULL AND
+                OBJECT_ID('dbo.perfil_empleado','U') IS NOT NULL AND
+                OBJECT_ID('dbo.historial_precio','U') IS NOT NULL AND
+                OBJECT_ID('dbo.asistencia','U') IS NOT NULL AND
+                COL_LENGTH('dbo.turno_caja','arqueo') IS NOT NULL AND
                 OBJECT_ID('dbo.intento_caja','U') IS NOT NULL AND
                 OBJECT_ID('dbo.sp_crear_venta_json','P') IS NOT NULL AND
                 OBJECT_ID('dbo.sp_registrar_compra','P') IS NOT NULL

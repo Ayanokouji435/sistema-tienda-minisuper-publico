@@ -2,7 +2,7 @@
   "name": "sistema-tienda-frontend",
   "private": true,
   "license": "UNLICENSED",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,11 +12,11 @@
   },
   "dependencies": {
     "@tanstack/react-table": "^8.21.3",
-    "axios": "^1.8.4",
+    "axios": "^1.23.0",
     "lucide-react": "^0.475.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.30.0",
+    "react-router-dom": "^7.18.8",
     "recharts": "^2.15.1"
   },
   "devDependencies": {

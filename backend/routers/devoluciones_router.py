@@ -1,7 +1,7 @@
 """Correcciones autorizadas sin borrar la venta, sus partidas ni el comprobante."""
 
 import re
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from .. import autorizaciones, db, fidelidad, lotes, pasarelas, reembolsos, turnos, sql_comun
 from ..auth import Administrador
 from ..fechas import get_cdmx_now_naive
-from ..utils import json_safe
+from ..utils import centavos, json_safe
 
 router = APIRouter(prefix="/api/ventas/{venta}/devoluciones", tags=["devoluciones"])
 
@@ -108,7 +108,7 @@ def _cotizar(datos, solicitud):
         if p.cantidad > d["disponible"]:
             raise HTTPException(409, "La cantidad supera lo que queda por devolver.")
         acumulada = d["cantidad"] - d["disponible"] + p.cantidad
-        importe = (d["total_linea"] * acumulada / d["cantidad"]).quantize(Decimal(".01"), ROUND_HALF_UP)
+        importe = centavos(d["total_linea"] * acumulada / d["cantidad"])
         lineas.append((p, d["id_producto"], importe - d["devuelto"]))
     if seleccion:
         raise HTTPException(422, "La partida no pertenece a esta venta.")
@@ -166,6 +166,9 @@ def _registrar(venta, solicitud, user, *, externo=None, preparar=False):
         elif turno:
             raise HTTPException(422, "Esta operación no requiere efectivo.")
         datos = _detalle(cur, venta, bloquear=True)
+        if cur.execute("SELECT 1 FROM dbo.timbrado WHERE id_venta=? AND ambiente='PRODUCCION' "
+                       "AND comprobante IS NULL", venta).fetchval():
+            raise HTTPException(409, "Resuelve el timbrado pendiente antes de modificar la venta.")
         pendiente = reembolsos.pendiente(cur, venta)
         if externo:
             if not pendiente or UUID(str(pendiente.operacion)) != solicitud.operacion:

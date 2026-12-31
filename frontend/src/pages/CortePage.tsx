@@ -38,9 +38,8 @@ const METODOS_CANONICOS = ['EFECTIVO', 'TARJETA', 'TRANSFERENCIA']
 export function CortePage() {
   const [desde, setDesde] = useState(haceDias(30))
   const [hasta, setHasta] = useState(hoy())
-  // El resumen corresponde siempre al turno de hoy, no a todo el historial.
-  const hoyIso = hoy()
-  const resumen = useApi<CorteResumen>(`/api/corte/resumen?desde=${hoyIso}&hasta=${hoyIso}`)
+  // El servidor determina el día de caja en CDMX, igual que al guardar el corte.
+  const resumen = useApi<CorteResumen>('/api/corte/resumen')
   const historial = useApi<TableData>(`/api/corte/historial?desde=${desde}&hasta=${hasta}`)
   const [totalFisico, setTotalFisico] = useState('')
   const [nota, setNota] = useState('')
@@ -77,16 +76,7 @@ export function CortePage() {
 
   const datos = resumen.data
   const cols = historial.data?.columns ?? []
-  // El endpoint actual ignora desde/hasta: se filtra también en cliente para que
-  // los filtros funcionen hoy mismo sin depender de otro módulo del backend.
-  const indiceFecha = cols.findIndex((col) => col.toLowerCase() === 'fecha')
-  const filas = (historial.data?.rows ?? []).filter((fila) => {
-    if (indiceFecha < 0) return true
-    const valor = String(fila[indiceFecha] ?? '').slice(0, 10)
-    return !valor || (valor >= desde && valor <= hasta)
-  })
-  const historialFiltrado: TableData = { columns: cols, rows: filas, total: filas.length }
-  const ultimo = filas[0]
+  const ultimo = historial.data?.rows[0]
   const diferenciaIndex = cols.indexOf('diferencia')
   const breakdown = datos?.breakdown ?? {}
   // Se muestran siempre Efectivo / Tarjeta / Transferencia, aunque sean 0.
@@ -112,7 +102,7 @@ export function CortePage() {
                   valor={dinero(total)}
                   icono={Icono}
                   tono={(['brand', 'sky', 'emerald', 'amber'] as const)[indice % 4]}
-                  pie="ventas de hoy"
+                  pie="cobros netos de hoy"
                 />
               )
             })
@@ -124,12 +114,12 @@ export function CortePage() {
         <div className="flex flex-wrap gap-x-8 gap-y-2 px-5 py-4 text-sm text-slate-600">
           <span className="flex items-center gap-2"><Clock className="h-4 w-4 text-slate-400" /> Primera venta: <strong>{formatFechaMX(datos?.primera_venta) || 'N/D'}</strong></span>
           <span className="flex items-center gap-2"><Clock className="h-4 w-4 text-slate-400" /> Última venta: <strong>{formatFechaMX(datos?.ultima_venta) || 'N/D'}</strong></span>
-          <span className="flex items-center gap-2"><CircleDollarSign className="h-4 w-4 text-slate-400" /> Total en caja: <strong>{dinero(datos?.total)}</strong></span>
+          <span className="flex items-center gap-2"><CircleDollarSign className="h-4 w-4 text-slate-400" /> Cobros netos sin crédito: <strong>{dinero(datos?.total)}</strong></span>
         </div>
       </SectionCard>
 
       <div className="grid gap-5 xl:grid-cols-[360px_1fr]">
-        <SectionCard titulo="Realizar corte" subtitulo="Solo efectivo de las ventas del día. Excluye el fondo y compensa los movimientos de caja.">
+        <SectionCard titulo="Realizar corte" subtitulo="Efectivo de ventas menos devoluciones del día. Excluye el fondo, las entradas y los retiros.">
           <form onSubmit={guardar} className="space-y-4 p-5">
             <div>
               <label className="label" htmlFor="total-fisico">Total físico contado</label>
@@ -184,7 +174,7 @@ export function CortePage() {
           }
         >
           <div className="grid gap-3 px-5 py-4 sm:grid-cols-3">
-            <KpiCard titulo="Total del sistema" valor={dinero(datos?.total)} icono={CircleDollarSign} tono="brand" />
+            <KpiCard titulo="Efectivo esperado al último corte" valor={dinero(ultimo?.[cols.indexOf('total_sistema')])} icono={CircleDollarSign} tono="brand" />
             <KpiCard titulo="Último corte" valor={dinero(ultimo?.[cols.indexOf('total_fisico')])} icono={Coins} tono="emerald" />
             <KpiCard
               titulo="Última diferencia"
@@ -193,7 +183,7 @@ export function CortePage() {
               tono="amber"
             />
           </div>
-          {historial.data ? <DataTable data={historialFiltrado} pageSize={8} /> : null}
+          {historial.data ? <DataTable data={historial.data} pageSize={8} /> : null}
         </SectionCard>
       </div>
 

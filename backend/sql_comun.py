@@ -4,12 +4,6 @@ Cada operación conserva el cursor, la transacción y sus controles de acceso.
 """
 
 # Catálogos
-CATEGORIAS = """
-SELECT id_categoria, nombre
-FROM dbo.categoria
-WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-ORDER BY nombre;
-"""
 CLIENTES = """
 SELECT id_cliente AS id, nombre
 FROM dbo.cliente
@@ -27,16 +21,6 @@ SELECT TOP 1 id_categoria, nombre FROM dbo.categoria
 WHERE nombre='General' ORDER BY id_categoria;
 """
 NOMBRE_POR_CODIGO = "SELECT TOP 1 nombre FROM dbo.producto WHERE codigo_barras=? AND ISNULL(eliminado,0)=0;"
-SELECCIONAR_CONTACTO = {
-    tipo: f"""
-        SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY nombre) AS folio,
-               id_{tipo} AS _id_{tipo}_real, nombre, telefono
-        FROM dbo.{tipo}
-        WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
-        ORDER BY nombre;
-    """
-    for tipo in ("cliente", "proveedor")
-}
 REACTIVAR_CATEGORIA = "UPDATE dbo.categoria SET eliminado=0, id_estatus=1 WHERE id_categoria=?;"
 ELIMINAR_CATEGORIA = "UPDATE dbo.categoria SET eliminado=1, id_estatus=2 WHERE id_categoria=?;"
 REACTIVAR_CLIENTE = """
@@ -48,8 +32,8 @@ UPDATE dbo.cliente SET eliminado=1, id_estatus=2, actualizado_en=SYSDATETIME()
 WHERE id_cliente=?;
 """
 REACTIVAR_EMPLEADO = """
-UPDATE dbo.empleado SET eliminado=0, id_estatus=1, actualizado_en=SYSDATETIME(), password_actualizada_en=SYSUTCDATETIME()
-WHERE id_empleado=? AND rol <> 'DUENO';
+UPDATE dbo.empleado SET password_actualizada_en=SYSUTCDATETIME(), eliminado=0,
+id_estatus=1, actualizado_en=SYSDATETIME() WHERE id_empleado=?;
 """
 REACTIVAR_PRODUCTO = """
 UPDATE dbo.producto SET eliminado=0, id_estatus=1, activo=1, actualizado_en=SYSDATETIME()
@@ -107,11 +91,6 @@ VALIDAR_CLIENTE = """
 SELECT 1
 FROM dbo.cliente WITH (UPDLOCK,HOLDLOCK)
 WHERE id_cliente=? AND id_estatus=1 AND ISNULL(eliminado,0)=0 AND nombre NOT IN ('Público general','Publico general')
-"""
-CONTAR_VENTAS = """
-SELECT COUNT(*)
-FROM dbo.venta
-WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date));
 """
 PORCENTAJE_MONEDERO = "SELECT porcentaje FROM dbo.monedero WITH (UPDLOCK,HOLDLOCK) WHERE id_cliente=?"
 SALDO_VENTA = "SELECT saldo FROM dbo.v_saldo_cliente WHERE id_venta=?"

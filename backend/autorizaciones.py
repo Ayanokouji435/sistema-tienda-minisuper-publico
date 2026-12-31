@@ -47,16 +47,28 @@ def consultar(user: Administrador):
 
 
 def confirmar_dueno(user, password: SecretStr, accion: str):
+    confirmar_cuenta(user, password, accion, dueno=True)
+
+
+def confirmar_cuenta(user, password: SecretStr, accion: str, *, dueno=False):
     usuario = user["usuario"]
     clave = (usuario, "local", accion)
     if seguridad.bloqueo_restante(*clave):
         raise HTTPException(429, "Espera antes de volver a confirmar la contraseña.")
     acceso = credenciales.validar_login_bd(usuario, password.get_secret_value())
-    if not acceso or acceso["id_empleado"] != user["id_empleado"] or acceso["rol"] != "DUENO":
+    if not acceso or acceso["id_empleado"] != user["id_empleado"] or (dueno and acceso["rol"] != "DUENO"):
         seguridad.registrar_fallo(*clave)
         seguridad.auditar(usuario, accion, False, "local", "Contraseña incorrecta")
-        raise HTTPException(403, "Verifica la contraseña del dueño.")
+        raise HTTPException(403, "Verifica la contraseña del dueño." if dueno else "Verifica tu contraseña.")
     seguridad.limpiar_fallos(*clave)
+
+
+def preparar_pin(pin: str, quitar: bool):
+    if quitar and pin:
+        raise HTTPException(422, "Para desactivar el PIN deja el campo vacío.")
+    if not quitar and (not re.fullmatch(r"[0-9]{6,10}", pin) or len(set(pin)) == 1):
+        raise HTTPException(422, "Elige un PIN de 6 a 10 dígitos que no sean todos iguales.")
+    return None if quitar else credenciales.hash_password(pin)
 
 
 @router.post("/pin")
@@ -64,11 +76,7 @@ def configurar(datos: Configurar, user: Administrador):
     usuario = user["usuario"]
     confirmar_dueno(user, datos.password, "gestion_pin")
     pin = datos.pin.get_secret_value() if datos.pin else ""
-    if datos.quitar and pin:
-        raise HTTPException(422, "Para desactivar el PIN deja el campo vacío.")
-    if not datos.quitar and (not re.fullmatch(r"[0-9]{6,10}", pin) or len(set(pin)) == 1):
-        raise HTTPException(422, "Elige un PIN de 6 a 10 dígitos que no sean todos iguales.")
-    valor = None if datos.quitar else credenciales.hash_password(pin)
+    valor = preparar_pin(pin, datos.quitar)
     with db.sql_cursor(commit=True) as cur:
         if not cur.execute(
             "SELECT 1 FROM dbo.empleado WITH (UPDLOCK,HOLDLOCK) WHERE id_empleado=? "

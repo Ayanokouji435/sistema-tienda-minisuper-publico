@@ -6,6 +6,10 @@ export function isoLocal(fecha: Date): string {
   return `${anio}-${mes}-${dia}`
 }
 
+export function fechaHoraLocal(valor: string): string {
+  return new Date(valor).toLocaleString('es-MX')
+}
+
 export function hoy(): string {
   return isoLocal(new Date())
 }

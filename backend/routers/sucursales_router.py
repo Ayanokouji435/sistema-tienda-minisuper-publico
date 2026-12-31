@@ -1,9 +1,13 @@
 """Control centralizado de existencias por sucursal. La caja opera sobre la matriz."""
 
-from uuid import UUID
+import os
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+from desktop import tiendas
+from scripts.crear_dueno import Cuenta
 
 from .. import db, lotes, sql_comun
 from ..auth import Administrador
@@ -16,6 +20,57 @@ router = APIRouter(prefix="/api/sucursales", tags=["sucursales"])
 class Sucursal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     nombre: str = Field(min_length=2, max_length=80)
+
+
+class Tienda(Sucursal):
+    nombre: str = Field(min_length=2, max_length=70)
+    titular: str = Field(min_length=1, max_length=120)
+    usuario: str = Field(min_length=3, max_length=80)
+    password: SecretStr = Field(exclude=True)
+    confirmar: SecretStr = Field(exclude=True)
+
+
+@router.get("/locales")
+def directorio(request: Request, user: Administrador):
+    return {"habilitado": getattr(request.app.state, "escritorio", False),
+            "principal": not os.getenv("MINISUPER_SEDE"),
+            "tiendas": [dict(clave=str(f[0]), nombre=f[1]) for f in db.fetchall(
+                "SELECT clave,nombre FROM dbo.tienda_local ORDER BY nombre")[1]]}
+
+
+@router.post("/locales")
+def tienda_independiente(datos: Tienda, user: Administrador):
+    from ..autorizaciones import confirmar_dueno
+
+    if os.getenv("MINISUPER_SEDE"):
+        raise HTTPException(403, "Crea tiendas independientes desde la instalación principal.")
+    confirmar_dueno(user, datos.confirmar, "crear_tienda")
+    cuenta = Cuenta(datos.usuario, datos.titular, datos.password.get_secret_value(), "DUENO")
+    try:
+        cuenta.validar(titular=True)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    clave = uuid4()
+    with db.sql_cursor(commit=True) as cur:
+        if cur.execute("SELECT 1 FROM dbo.tienda_local WITH (UPDLOCK,HOLDLOCK) WHERE nombre=?", datos.nombre).fetchval():
+            raise HTTPException(409, "Ya existe una tienda con ese nombre.")
+        cur.execute("INSERT dbo.tienda_local(clave,nombre) VALUES (?,?)", str(clave), datos.nombre)
+        try:
+            tiendas.preparar(clave, cuenta)
+        except (Exception, SystemExit) as exc:
+            raise HTTPException(500, "No se pudo preparar la tienda. Revisa el almacenamiento de SQL Server.") from exc
+    return {"clave": str(clave)}
+
+
+@router.post("/abrir")
+def otra_caja(request: Request, user: Administrador, clave: UUID | None = None):
+    if not getattr(request.app.state, "escritorio", False):
+        raise HTTPException(409, "La apertura de cajas requiere la aplicación de escritorio.")
+    if clave and not db.fetchone("SELECT 1 FROM dbo.tienda_local WHERE clave=?", (str(clave),)):
+        raise HTTPException(404, "Sucursal no registrada.")
+    actual = os.getenv("MINISUPER_SEDE")
+    tiendas.abrir(clave or (UUID(actual) if actual else None))
+    return {"ok": True}
 
 
 class Traspaso(BaseModel):

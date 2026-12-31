@@ -4,11 +4,12 @@ from . import db
 from .utils import sql_listado
 
 
-# Columnas EXACTAS de las vistas del legado: ni la tabla ni la exportación
-# deben añadir columnas auxiliares.
+VIGENTE = "ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0"
+BAJO = "p.stock > 0 AND p.stock <= CASE WHEN ISNULL(p.stock_minimo,0)>0 THEN p.stock_minimo ELSE 5 END"
+
 PRODUCTOS_SQL = """
 SELECT TOP 1000 p.id_producto, p.nombre, p.unidad_medida, p.codigo_barras, p.marca,
-       c.nombre AS categoria, p.precio_venta, p.stock, p.activo
+       c.nombre AS categoria, p.precio_venta, p.stock, p.stock_minimo, p.activo
 FROM dbo.producto p
 LEFT JOIN dbo.categoria c ON c.id_categoria = p.id_categoria
 WHERE ISNULL(p.id_estatus,1)=1 AND ISNULL(p.eliminado,0)=0
@@ -20,11 +21,10 @@ PRODUCTOS_INACTIVOS_SQL = PRODUCTOS_SQL.replace(
     "(ISNULL(p.id_estatus,1)=2 OR ISNULL(p.eliminado,0)=1)",
 )
 
-# EmployeeConsultView (6787-6880): en el legado se rotula "consulta de
-# empleados" pero la consulta es de PRODUCTOS (export "consulta_productos").
+# Consulta de productos para empleados y su exportación.
 CONSULTA_PRODUCTOS_SQL = """
 SELECT TOP 1000 id_producto, nombre, unidad_medida, codigo_barras, marca,
-       precio_venta, stock, activo
+       precio_venta, stock, stock_minimo, activo
 FROM dbo.producto
 WHERE ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0
   AND (? = '' OR nombre LIKE ? OR marca LIKE ? OR codigo_barras LIKE ?)
@@ -82,7 +82,7 @@ def _parametros_busqueda(q: str):
 def productos(q="", filtro="ALL", *, inactivos=False, completo=False):
     extra = ""
     if filtro == "LOW":
-        extra = " AND p.stock BETWEEN 1 AND 5"
+        extra = " AND " + BAJO
     elif filtro == "OUT":
         extra = " AND p.stock = 0"
 
@@ -93,7 +93,7 @@ def productos(q="", filtro="ALL", *, inactivos=False, completo=False):
 def consulta_productos(q="", *, completo=False, ver_stock=True):
     sql = CONSULTA_PRODUCTOS_SQL
     if not ver_stock:
-        sql = sql.replace(", stock, activo", ", activo")
+        sql = sql.replace(", stock, stock_minimo, activo", ", activo")
     return db.fetchall(sql_listado(sql, completo), _parametros_busqueda(q))
 
 

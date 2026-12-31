@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .. import config, credenciales, db, respaldos
+from .. import ajustes, config, credenciales, db, respaldos
 from ..auth import Administrador
 from ..seguridad import (
     TIPO_RESTAURACION,
@@ -22,6 +23,50 @@ from ..utils import json_safe
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/respaldos", tags=["respaldos"])
+
+
+@router.get("/diagnostico")
+def diagnostico(_user: Administrador):
+    from scripts import migrar
+    from .analisis_router import periodos_pendientes
+
+    carpeta = respaldos.resolver_carpeta_respaldos_bd(crear=False)
+    listo = ajustes.schema_seems_ready()
+    with db.sql_cursor() as cur:
+        base = cur.execute("SELECT DB_NAME()").fetchval()
+        versiones = migrar.aplicadas(cur) if cur.execute("SELECT OBJECT_ID('dbo.schema_migrations')").fetchval() else set()
+        pendientes = [v for v, *_ in migrar.descubrir() if v not in versiones]
+        historial = cur.execute("SELECT OBJECT_ID('dbo.respaldo_bd_historial')").fetchval()
+        ultima = cur.execute(
+            "SELECT TOP 1 estado FROM dbo.respaldo_bd_historial WHERE operacion LIKE 'BACKUP%' "
+            "ORDER BY id_historial DESC"
+        ).fetchval() if historial else None
+        atrasados = [f for f, _, _ in periodos_pendientes(cur)] if listo else []
+    return {
+        "SQL Server": base,
+        "Estructura de datos": ("Pendientes " + ", ".join(pendientes)) if pendientes else (
+            "Al día" if listo else "Revisar instalación"),
+        "Carpeta de respaldos": "Disponible" if os.path.isdir(carpeta) and os.access(carpeta, os.W_OK)
+        else "Revisar carpeta y permisos",
+        "Historial de respaldos": "Disponible" if historial else "Falta crear",
+        "Último respaldo": ultima or "Sin registro",
+        "Reportes pendientes": (", ".join(atrasados) or "Ninguno") if listo else "Revisar instalación",
+    }
+
+
+@router.post("/reparar")
+def reparar(_user: Administrador):
+    from .analisis_router import generar_pendientes
+
+    db.close_all_pool_connections()
+    try:
+        respaldos.resolver_carpeta_respaldos_bd(crear=True)
+        respaldos.asegurar_tabla_historial_respaldos_bd()
+    except OSError:
+        raise HTTPException(409, "Comprueba el permiso de escritura de la carpeta de respaldos.") from None
+    if ajustes.schema_seems_ready():
+        generar_pendientes()
+    return diagnostico(_user)
 
 
 class RutaRequest(BaseModel):
@@ -44,7 +89,7 @@ def listar(_user: Administrador) -> dict[str, Any]:
 
 @router.get("/carpeta")
 def carpeta(_user: Administrador) -> dict[str, Any]:
-    """Carpeta local de respaldos, base configurada y tarea automática del legado.
+    """Carpeta local de respaldos, base configurada y tarea automática.
 
     Se expone aparte de ``GET /api/respaldos`` para no cambiar la forma de esa
     respuesta (sólo ``archivos`` e ``historial``).
@@ -118,40 +163,7 @@ def _confirmar_password_dueno(user: dict[str, Any], password: str, ip: str) -> N
 
 def _esquema_compatible() -> bool:
     """Comprueba que el respaldo restaurado tenga las migraciones que exige el código."""
-    consultas = (
-        (
-            "SELECT CASE WHEN COL_LENGTH('dbo.empleado','password_actualizada_en') IS NULL "
-            "THEN 0 ELSE 1 END;"
-        ),
-        "SELECT CASE WHEN OBJECT_ID('dbo.auth_auditoria','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.auth_throttle','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.trg_detalle_venta_lock','TR') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.trg_detalle_compra_lock','TR') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.sp_registrar_compra','P') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.v_pagos_venta','V') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.v_turnos','V') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.carrito_suspendido','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.v_saldos_turno','V') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.lote_producto','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.v_costo_neto','V') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.autorizacion_precio','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.v_monedero','V') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.traspaso','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.reembolso_proveedor','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN COL_LENGTH('dbo.orden_cobro','terminal_point') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.cfdi_venta','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN OBJECT_ID('dbo.intento_caja','U') IS NULL THEN 0 ELSE 1 END;",
-        "SELECT CASE WHEN COL_LENGTH('dbo.compra','numero_factura') >= 1000 THEN 1 ELSE 0 END;",
-    )
-    try:
-        for consulta in consultas:
-            fila = db.fetchone(consulta)
-            if not fila or int(fila[0] or 0) != 1:
-                return False
-    except Exception:
-        logger.exception("No se pudo verificar el esquema del respaldo restaurado")
-        return False
-    return True
+    return ajustes.schema_seems_ready()
 
 
 def _base_responde() -> bool:
@@ -222,11 +234,7 @@ def _restaurar_con_red(user: dict[str, Any], ruta: str, ip: str) -> dict[str, An
 @router.post(
     "/restaurar-confirmado",
     name="restaurar_confirmado",
-    description=(
-        "Restaura sólo si la contraseña vuelve a validar al mismo DUENO de la sesión.\n\n"
-        "Equivale a ``_confirm_admin_password`` del BackupView del legado, que se\n"
-        "pedía antes de ``restaurar_respaldo_bd``."
-    ),
+    description="Restaura sólo si la contraseña vuelve a validar al mismo DUENO de la sesión.",
 )
 def restaurar(
     request: RestaurarConfirmadoRequest, http_request: Request, user: Administrador

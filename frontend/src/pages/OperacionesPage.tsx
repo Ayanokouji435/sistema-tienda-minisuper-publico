@@ -1,6 +1,6 @@
 import { descargarArchivo } from '../api/descargas'
 import { Modal } from '../components/ui/Modal'
-import { fechaDesdeQuery } from '../utils/fechas'
+import { fechaDesdeQuery, fechaHoraLocal } from '../utils/fechas'
 import {
   useCallback,
   useEffect,
@@ -39,6 +39,7 @@ import {
   opcionesDesdeTabla,
   productosDesdeTabla,
   type CompraPayload,
+  detalleProducto,
   type ItemCarrito,
   type ProductoCarrito,
   type PromocionActiva,
@@ -48,6 +49,7 @@ import {
 } from '../components/ventas/model'
 import { DataTable } from '../components/ui/DataTable'
 import { SearchableSelect, type SearchableOption } from '../components/ui/SearchableSelect'
+import { ImportarFactura, Pedidos, pendiente, type Pedido, type FacturaXML } from '../components/ventas/Compras'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { ErrorState, LoadingState } from '../components/ui/Status'
@@ -68,6 +70,7 @@ interface ResultadoIntento {
 }
 
 interface Suspendida {
+  cotizado?: string | null
   id: string
   revision: number
   fecha: string
@@ -75,6 +78,7 @@ interface Suspendida {
   cliente: number | null
   detalle: { id_producto: number; cantidad: number }[]
 }
+
 
 function partida(producto: ProductoCarrito, cantidad: number, esVenta: boolean): ItemCarrito {
   return {
@@ -146,8 +150,13 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   const monedero = useApi<{ saldo: number; porcentaje: number }>(
     esVenta && modalAbierto && idCliente ? '/api/ventas/monedero/' + idCliente : null,
   )
+  const pedidos = useApi<Pedido[]>(esCompra ? '/api/compras/pedidos' : null)
+  const [recepcion, recibir] = useState<Pedido | null>(null)
+  const [crearPedido, programar] = useState(false)
+  const [xml, vincular] = useState<FacturaXML | null>(null)
   const [idProveedor, setIdProveedor] = useState('')
   const [metodoPago, setMetodoPago] = useState<string>('EFECTIVO')
+  const [apartar, reservar] = useState(false)
   const [pagoRecibido, setPagoRecibido] = useState('')
   const [parteEfectivo, setParteEfectivo] = useState('')
   const [numeroFactura, setNumeroFactura] = useState('')
@@ -171,7 +180,8 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
   const requierePin = esVenta && !['DUENO', 'SUPERVISOR'].includes(user?.rol ?? '') &&
     items.some(i => i.precio !== listaProductos.find(p => p.id === i.idProducto)?.precioVenta)
   // En granel el precio es $/kg y la cantidad son gramos: nunca cantidad*precio.
-  const permiteCanje = esEfectivo && !!idCliente && ['DUENO','SUPERVISOR'].includes(user?.rol ?? '')
+  const apartado = esEfectivo && apartar
+  const permiteCanje = !apartado && esEfectivo && !!idCliente && ['DUENO','SUPERVISOR'].includes(user?.rol ?? '')
   const puntos = permiteCanje ? Number(canje) : 0
   const subtotal = totalCarrito(items)
   const total = (Math.round(subtotal * 100) - puntos) / 100
@@ -218,14 +228,38 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
     if (archivoPdfRef.current) archivoPdfRef.current.value = ''
   }
 
+  function limpiarCompra() {
+    recibir(null)
+    programar(false)
+    vincular(null)
+    setIdProveedor('')
+  }
+
+  function cargarOrden(id: number) {
+    const pedido = pedidos.data?.find(p => p.id_pedido === id && pendiente(p))
+    if (!pedido) return
+    const lineas: ItemCarrito[] = []
+    for (const d of pedido.detalle) {
+      if (d.recibido === d.solicitado) continue
+      const p = listaProductos.find(p => p.id === d.id_producto && p.unidadMedida === d.unidad)
+      if (!p) return setError('Producto inactivo o unidad modificada · ' + d.nombre)
+      lineas.push({ ...partida(p, d.solicitado - d.recibido, false), precio: d.costo })
+    }
+    setError('')
+    recibir(pedido)
+    setIdProveedor(String(pedido.id_proveedor))
+    setItems(lineas)
+  }
+
   function limpiarFormulario() {
     canjear('')
+    reservar(false)
     nuevoIntento(crypto.randomUUID())
     setBorrador({ id: crypto.randomUUID(), revision: 0 })
     setParteEfectivo('')
     setItems([])
     setIdCliente('')
-    setIdProveedor('')
+    limpiarCompra()
     setMetodoPago('EFECTIVO')
     setPagoRecibido('')
     limpiarAdjunto()
@@ -296,17 +330,28 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
     return () => window.removeEventListener('keydown', tecla)
   }, [esVenta, puedeCrear, guardando, orden, porDescartar, detalleId, modalAbierto])
 
-  async function suspender() {
+  async function descargarCotizacion(id: string) {
+    try {
+      await descargarArchivo('/api/ventas/cotizaciones/' + id, 'Cotizacion-' + id.slice(0, 8) + '.pdf')
+    } catch (e) {
+      setAvisoCarrito('No se descargó el PDF. Puedes reintentarlo en Ventas suspendidas. ' + errorMessage(e))
+    }
+  }
+
+  async function suspender(cotizar = false) {
     if (guardando || !items.length) return
     setGuardando(true)
     try {
-      await client.post('/api/ventas/suspendidas', {
+      await client.post(cotizar ? '/api/ventas/cotizaciones' : '/api/ventas/suspendidas', {
+        total: cotizar ? total : undefined,
         ...borrador, cliente: idCliente ? Number(idCliente) : null,
-        detalle: items.map(i => ({ id_producto: i.idProducto, cantidad: i.cantidad })),
+        detalle: items.map(detalleProducto),
       })
       setModalAbierto(false)
       limpiarFormulario()
-      setAvisoCarrito('Venta suspendida. No se cobró ni se descontaron existencias.')
+      setAvisoCarrito(cotizar ? 'Cotización guardada. Puedes convertirla en venta desde esta lista.' :
+        'Venta suspendida. No se cobró ni se descontaron existencias.')
+      if (cotizar) await descargarCotizacion(borrador.id)
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -464,6 +509,11 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
       if (!pagoRecibido.trim() || !Number.isFinite(pago) || pago <= 0) {
         return 'Ingresa el pago recibido.'
       }
+      if (apartado) {
+        if (!idCliente) return 'Selecciona el cliente del apartado.'
+        if (pago >= total) return 'Para apartar, el anticipo debe ser menor al total.'
+        return ''
+      }
       if (pago < total) return `Pago insuficiente: faltan ${dinero(total - pago)}.`
     } else if (credito && !idCliente) {
       return 'Selecciona un cliente con crédito autorizado en Finanzas.'
@@ -566,6 +616,16 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
     try {
       if (esVenta) {
         const formulario = new FormData(evento.currentTarget)
+        if (apartado) {
+          const res = await client.post('/api/reservas/apartados', {
+            ...borrador, cliente: Number(idCliente), total, anticipo: pagoRecibido, vence: formulario.get('vence'),
+            detalle: items.map(detalleProducto),
+          })
+          setModalAbierto(false)
+          limpiarFormulario()
+          setAvisoCarrito('Apartado #' + res.data.folio + ' guardado. Registra abonos y entrega en Apartados y envases.')
+          return
+        }
         const payload: VentaPayload = {
           puntos,
           ...(requierePin && { autorizacion: {
@@ -587,8 +647,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
           }),
           pago_recibido: esEfectivo ? Number(pagoRecibido) : null,
           detalle: items.map((item) => ({
-            id_producto: item.idProducto,
-            cantidad: item.cantidad,
+            ...detalleProducto(item),
             precio: item.precio,
             // El backend recalcula y sobrescribe promo/descuento en servidor.
             id_promocion: item.idPromocion,
@@ -614,11 +673,13 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         const formulario = new FormData(evento.currentTarget)
         const payload: CompraPayload = {
           id_proveedor: Number(idProveedor),
+          crear_pedido: crearPedido ? intentoCaja : undefined,
+          recepcion: recepcion ? { pedido: recepcion.id_pedido, revision: recepcion.revision } : undefined,
+          factura_xml: xml?.xml,
           a_credito: formulario.has('a_credito'),
           numero_factura: numeroFactura.trim() || null,
           detalle: items.map((item) => ({
-            id_producto: item.idProducto,
-            cantidad: item.cantidad,
+            ...detalleProducto(item),
             costo: item.precio,
             tipo_unidad_compra: item.tipoUnidadCompra,
             piezas_por_unidad: item.piezasPorUnidad,
@@ -627,7 +688,9 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
           })),
         }
         const respuesta = await client.post<RespuestaCompra>('/api/compras', payload)
-        setMensaje(
+        pedidos.reload()
+        nuevoIntento(crypto.randomUUID())
+        setMensaje(respuesta.data.id_pedido ? 'Orden #' + respuesta.data.id_pedido + ' guardada. El inventario se actualizará al recibirla.' :
           `Compra #${respuesta.data.id_compra} registrada por ${dinero(respuesta.data.total)}.`,
         )
       }
@@ -640,12 +703,16 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
       limpiarAdjunto()
       // Tras guardar, el proveedor vuelve a la opción vacía y el lector de
       // código de barras recupera el foco.
-      if (esCompra) setIdProveedor('')
+      if (esCompra) limpiarCompra()
       setResetClave((clave) => clave + 1)
       productos.refresh()
       if (esVenta) cobros.refresh()
       historial.reload()
     } catch (err: unknown) {
+      if (apartado) {
+        setError(errorMessage(err) + ' Revisa Apartados y envases antes de cobrar otra vez.')
+        return
+      }
       if (esVenta && await recuperarIntento(errorMessage(err))) return
       if (automatico) pendientes.reload()
       setError(errorMessage(err) + (enTerminal ? ' Revisa Cobros pendientes y la terminal antes de volver a cobrar.' : ''))
@@ -671,14 +738,17 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         )}
       </div>
 
+      {esCompra && (pedidos.error ? <ErrorState mensaje={pedidos.error} onRetry={pedidos.reload} /> :
+        <Pedidos filas={pedidos.data ?? []} dueno={user?.rol === 'DUENO'} actualizar={pedidos.reload} />)}
       {avisoCarrito && <p className="text-sm" role="status">{avisoCarrito}</p>}
       {suspendidas.error && <button className="btn btn-ghost" onClick={suspendidas.reload}>Reintentar carga de ventas suspendidas</button>}
-      {!!suspendidas.data?.length && <SectionCard titulo="Mis ventas suspendidas"
+      {!!suspendidas.data?.length && <SectionCard titulo="Mis ventas suspendidas y cotizaciones"
         subtitulo="Al retomar se actualizan existencias, precios y promociones.">
         {suspendidas.data.map(f => <div key={f.id} className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 py-3 text-sm">
-          <span className="grow">#{f.id.slice(0, 8).toUpperCase()} · {f.nombre} · {new Date(f.fecha).toLocaleString('es-MX')} · {f.detalle.length} productos</span>
+          <span className="grow">#{f.id.slice(0, 8).toUpperCase()} · {f.nombre} · {fechaHoraLocal(f.fecha)} · {f.detalle.length} productos</span>
+          {f.cotizado && <button className="btn btn-ghost" onClick={() => descargarCotizacion(f.id)}>PDF · {dinero(Number(f.cotizado))}</button>}
           <button className="btn btn-ghost" disabled={guardando} onClick={() => setPorDescartar(f)}>Descartar</button>
-          <button className="btn btn-primary" disabled={guardando} onClick={() => retomar(f)}>Retomar venta</button>
+          <button className="btn btn-primary" disabled={guardando} onClick={() => retomar(f)}>{f.cotizado ? 'Convertir en venta' : 'Retomar venta'}</button>
         </div>)}
       </SectionCard>}
       {porDescartar && <ConfirmDialog abierto titulo="Descartar venta suspendida"
@@ -701,7 +771,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
           <div className="max-h-48 divide-y divide-slate-100 overflow-auto">
             {pendientes.data.map(p => (
               <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm" key={p.orden}>
-                <span>{p.creada && new Date(p.creada).toLocaleString('es-MX')} · {p.orden.slice(-8)} · {nombreProveedor(p)} · {p.metodo === 'TARJETA' ? 'Tarjeta' : 'Transferencia'}</span>
+                <span>{p.creada && fechaHoraLocal(p.creada)} · {p.orden.slice(-8)} · {nombreProveedor(p)} · {p.metodo === 'TARJETA' ? 'Tarjeta' : 'Transferencia'}</span>
                 <strong>{dinero(p.total)}{p.efectivo_mixto > 0 && ' + ' + dinero(p.efectivo_mixto) + ' en efectivo'}</strong>
                 <button className="btn btn-ghost" onClick={() => setOrden(p)}>Retomar cobro</button>
               </div>
@@ -715,7 +785,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
           <summary className="cursor-pointer font-semibold">Últimos cobros automáticos finalizados</summary>
           <div className="mt-3 max-h-52 divide-y divide-slate-100 overflow-auto">
             {recientes.data.map(p => <div className="flex flex-wrap justify-between gap-2 py-2" key={p.orden}>
-              <span>{p.creada && new Date(p.creada).toLocaleString('es-MX')} · {p.orden.slice(-8)} · {nombreProveedor(p)} · {p.metodo}</span>
+              <span>{p.creada && fechaHoraLocal(p.creada)} · {p.orden.slice(-8)} · {nombreProveedor(p)} · {p.metodo}</span>
               <span>{dinero(p.total)}{p.efectivo_mixto > 0 && ' + ' + dinero(p.efectivo_mixto) + ' en efectivo'}</span>
               <strong>{p.id_venta ? 'Pagada · Venta #' + p.id_venta : p.efectivo_mixto ? 'Vencida · Revisar devolución del efectivo' : 'Vencida'}</strong>
             </div>)}
@@ -822,6 +892,26 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         >
           <form onSubmit={enviar}>
             <fieldset disabled={guardando} className="min-w-0 space-y-4 p-5">
+              {esCompra && <>
+                {!recepcion && !xml && <label className="block text-sm">
+                  <input type="checkbox" checked={crearPedido} onChange={e => { programar(e.target.checked); limpiarAdjunto() }} /> Guardar como orden de compra · recibir después
+                </label>}
+                {!items.length && !crearPedido && !xml && !recepcion && <>
+                  {pedidos.data?.some(pendiente) && <label className="block"><span className="label">Recibir orden de compra</span>
+                    <select className="input" disabled={productos.loading} value="" onChange={e => cargarOrden(Number(e.target.value))}>
+                      <option value="">Compra sin orden</option>
+                      {pedidos.data.filter(pendiente).map(p => <option key={p.id_pedido} value={p.id_pedido}>#{p.id_pedido} · {p.proveedor} · {p.estado}</option>)}
+                    </select>
+                  </label>}
+                  <ImportarFactura productos={listaProductos} importar={(datos, lineas) => {
+                    vincular(datos)
+                    setNumeroFactura(datos.folio)
+                    setItems(lineas.map(l => ({ ...partida(l.producto, l.cantidad, false), precio: l.precio })))
+                  }} />
+                </>}
+                {recepcion && <p className="rounded-xl bg-brand-50 p-3 text-sm">Orden #{recepcion.id_pedido} · Modifica cantidades y quita lo que aún no llegó. El resto quedará pendiente.</p>}
+                {xml && <p className="rounded-xl bg-brand-50 p-3 text-sm">XML de {xml.nombre_emisor} · {xml.emisor} · Total esperado {dinero(xml.total)}. Confirma que el proveedor corresponde al emisor.</p>}
+              </>}
               {borrador.revision > 0 && <p className="rounded-xl bg-brand-50 p-3 text-sm">
                 Venta retomada. Revisa cantidades y precios actuales. Pulsa Suspender venta para guardar cambios al salir.
               </p>}
@@ -917,7 +1007,14 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                     )}
                     {cobros.data?.turno_cerrado ? null : esEfectivo ? (
                       <div>
-                        <label className="label" htmlFor="pago-recibido">Pago recibido</label>
+                        {!borrador.revision && <label className="mb-2 block text-sm">
+                          <input type="checkbox" checked={apartar} onChange={e => { reservar(e.target.checked); canjear(''); setPagoRecibido('') }} />
+                          {' '}Apartar con anticipo en efectivo
+                        </label>}
+                        {apartado && <label className="label">Fecha de entrega
+                          <input type="date" className="input" name="vence" required />
+                        </label>}
+                        <label className="label" htmlFor="pago-recibido">{apartado ? 'Anticipo' : 'Pago recibido'}</label>
                         <input
                           id="pago-recibido"
                           type="number"
@@ -930,9 +1027,9 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                         />
                         <p
                           aria-live="polite"
-                          className={`mt-1 text-xs ${pagoInsuficiente ? 'font-semibold text-rose-600' : 'text-slate-500'}`}
+                          className={`mt-1 text-xs ${!apartado && pagoInsuficiente ? 'font-semibold text-rose-600' : 'text-slate-500'}`}
                         >
-                          {pagoInsuficiente
+                          {apartado ? 'Saldo por cobrar · ' + dinero(-cambio) : pagoInsuficiente
                             ? `Pago insuficiente: faltan ${dinero(-cambio)}.`
                             : pagoRecibido.trim() !== ''
                               ? `Cambio: ${dinero(cambio)}`
@@ -972,7 +1069,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                         placeholder="Selecciona un proveedor"
                         invalid={Boolean(proveedores.error)}
                         describedBy={proveedores.error ? 'error-proveedores' : undefined}
-                        disabled={proveedores.loading && !proveedores.data}
+                        disabled={!!recepcion || (proveedores.loading && !proveedores.data)}
                       />
                       {proveedores.error && (
                         <p id="error-proveedores" className="mt-1 text-xs text-rose-600">
@@ -980,8 +1077,8 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                         </p>
                       )}
                     </div>
-                    <div>
-                      <label className="mb-2 block text-sm"><input key={resetClave} type="checkbox" name="a_credito" /> Compra a crédito · pendiente de pago al proveedor</label>
+                    <div hidden={crearPedido}>
+                      <label className="mb-2 block text-sm"><input disabled={crearPedido} key={resetClave} type="checkbox" name="a_credito" /> Compra a crédito · pendiente de pago al proveedor</label>
                       <p className="mb-3 text-xs">Sin marcar se registra como pagada al contado fuera del turno de caja.</p>
                       <label className="label" htmlFor="numero-factura">Número de factura (opcional)</label>
                       <input
@@ -1107,14 +1204,17 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                 <span className="text-sm font-bold text-ink-900">Total: {dinero(total)}</span>
                 {esVenta && <span className="text-xs text-slate-500">F3 Buscar · F6 Método{esEfectivo && ' · F8 Efectivo'}</span>}
                 <div className="flex flex-wrap items-center gap-2">
-                  {esVenta && items.length > 0 && <button type="button" className="btn btn-ghost"
+                  {esVenta && !apartado && items.length > 0 && <button type="button" className="btn btn-ghost"
                     disabled={!!pagoRecibido || !!parteEfectivo || !!puntos || bdConectada === false}
-                    onClick={suspender}>Suspender venta</button>}
+                    onClick={() => suspender()}>Suspender venta</button>}
+                  {esVenta && !apartado && items.length > 0 && <button type="button" className="btn btn-ghost"
+                    disabled={!!pagoRecibido || !!parteEfectivo || !!puntos || bdConectada === false || !items.every(i => i.promoLista)}
+                    onClick={() => suspender(true)}>Cotizar PDF</button>}
                   <button type="button" className="btn btn-ghost whitespace-nowrap" onClick={() => setModalAbierto(false)}>
                     Cerrar
                   </button>
                   <button type="submit" className="btn btn-primary whitespace-nowrap" disabled={guardando || items.length === 0 || bdConectada === false || (esVenta && (!cobros.data || cobros.data.turno_cerrado)) || (electronico && !cobroListo)}>
-                    {guardando ? 'Procesando…' : enTerminal ? 'Enviar a terminal Point' : automatico ? 'Generar QR de pago' : `Confirmar ${esVenta ? 'venta' : 'compra'}`}
+                    {guardando ? 'Procesando…' : apartado ? 'Registrar apartado' : crearPedido ? 'Guardar orden' : recepcion ? 'Confirmar recepción' : enTerminal ? 'Enviar a terminal Point' : automatico ? 'Generar QR de pago' : `Confirmar ${esVenta ? 'venta' : 'compra'}`}
                   </button>
                 </div>
               </div>

@@ -1,9 +1,10 @@
 import { useCierreModal } from './useCierreModal'
 import { fechaLegacyAIso } from '../../utils/fechas'
 export { fechaLegacyAIso } from '../../utils/fechas'
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { AlertCircle, Search, Trash2, X } from 'lucide-react'
-import { errorMessage } from '../../api/client'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { AlertCircle, Search, Trash2 } from 'lucide-react'
+import { BotonCerrar } from './BotonCerrar'
+import { useAccion } from '../../api/useAccion'
 import type { CellValue } from '../../types'
 import { SearchableSelect } from './SearchableSelect'
 
@@ -26,6 +27,18 @@ export interface CampoForm {
   anchoCompleto?: boolean
   /** Campos de solo lectura al editar (nombre). */
   readOnly?: boolean
+}
+
+function FondoModal({ onCerrar, guardando = false, children }: {
+  onCerrar: () => void; guardando?: boolean; children: ReactNode
+}) {
+  const cerrarFondo = useCierreModal(onCerrar, { guardando, bloquearFondo: true })
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+      onMouseDown={cerrarFondo}>
+      {children}
+    </div>
+  )
 }
 
 function textoValor(valor: ValorCampo | undefined): string {
@@ -72,11 +85,9 @@ export function FormModal({
     return normalizados
   })
   const [errores, setErrores] = useState<Record<string, string>>({})
-  const [errorServidor, setErrorServidor] = useState('')
-  const [guardando, setGuardando] = useState(false)
+  const { error: errorServidor, fallar: setErrorServidor, ocupado: guardando, ejecutar } = useAccion()
   const tituloId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
-  const cerrarFondo = useCierreModal(onCerrar, { guardando, bloquearFondo: true })
   useEffect(() => {
     panelRef.current
       ?.querySelector<HTMLElement>('input:not([type="checkbox"]), button[aria-haspopup="dialog"]')
@@ -154,22 +165,14 @@ export function FormModal({
     const encontrados = validar()
     setErrores(encontrados)
     if (Object.keys(encontrados).length > 0) return
-    setGuardando(true)
-    try {
+    await ejecutar(async () => {
       await onGuardar(construirPayload())
       onCerrar()
-    } catch (error: unknown) {
-      setErrorServidor(errorMessage(error))
-    } finally {
-      setGuardando(false)
-    }
+    })
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-      onMouseDown={cerrarFondo}
-    >
+    <FondoModal onCerrar={onCerrar} guardando={guardando}>
       <div
         ref={panelRef}
         role="dialog"
@@ -182,15 +185,7 @@ export function FormModal({
             <h2 id={tituloId} className="text-base font-bold text-ink-900">{titulo}</h2>
             {descripcion && <p className="mt-0.5 text-xs text-slate-500">{descripcion}</p>}
           </div>
-          <button
-            type="button"
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            aria-label="Cerrar"
-            onClick={onCerrar}
-            disabled={guardando}
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <BotonCerrar onCerrar={onCerrar} guardando={guardando} />
         </header>
 
         <form onSubmit={manejarEnvio} className="flex min-h-0 flex-1 flex-col" noValidate>
@@ -285,7 +280,7 @@ export function FormModal({
           </footer>
         </form>
       </div>
-    </div>
+    </FondoModal>
   )
 }
 
@@ -305,29 +300,16 @@ export function ConfirmModal({
   onConfirmar,
   onCerrar,
 }: ConfirmModalProps) {
-  const [errorServidor, setErrorServidor] = useState('')
-  const [guardando, setGuardando] = useState(false)
+  const { error: errorServidor, ocupado: guardando, ejecutar } = useAccion()
   const tituloId = useId()
-  const cerrarFondo = useCierreModal(onCerrar, { guardando, bloquearFondo: true })
 
-  const confirmar = async () => {
-    setErrorServidor('')
-    setGuardando(true)
-    try {
-      await onConfirmar()
-      onCerrar()
-    } catch (error: unknown) {
-      setErrorServidor(errorMessage(error))
-    } finally {
-      setGuardando(false)
-    }
-  }
+  const confirmar = () => ejecutar(async () => {
+    await onConfirmar()
+    onCerrar()
+  })
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-      onMouseDown={cerrarFondo}
-    >
+    <FondoModal onCerrar={onCerrar} guardando={guardando}>
       <div role="alertdialog" aria-modal="true" aria-labelledby={tituloId} className="card w-full max-w-md overflow-hidden">
         <div className="px-5 py-5">
           <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-rose-50">
@@ -356,7 +338,7 @@ export function ConfirmModal({
           </button>
         </footer>
       </div>
-    </div>
+    </FondoModal>
   )
 }
 
@@ -384,7 +366,6 @@ export function RecordPickerModal({
   const [seleccion, setSeleccion] = useState<number | null>(null)
   const [aviso, setAviso] = useState('')
   const tituloId = useId()
-  const cerrarFondo = useCierreModal(onCerrar, { bloquearFondo: true })
 
   const visibles = columnas
     .map((columna, indice) => ({ columna, indice }))
@@ -411,10 +392,7 @@ export function RecordPickerModal({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-      onMouseDown={cerrarFondo}
-    >
+    <FondoModal onCerrar={onCerrar}>
       <div
         role="dialog"
         aria-modal="true"
@@ -423,9 +401,7 @@ export function RecordPickerModal({
       >
         <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <h2 id={tituloId} className="text-base font-bold text-ink-900">{titulo}</h2>
-          <button type="button" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100" aria-label="Cerrar" onClick={onCerrar}>
-            <X className="h-5 w-5" />
-          </button>
+          <BotonCerrar onCerrar={onCerrar} />
         </header>
         <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-5 py-3">
           <label className="text-sm font-medium text-slate-600" htmlFor={`${tituloId}-buscar`}>Buscar:</label>
@@ -487,6 +463,6 @@ export function RecordPickerModal({
           <button type="button" className="btn btn-primary" onClick={confirmar}>Seleccionar</button>
         </footer>
       </div>
-    </div>
+    </FondoModal>
   )
 }

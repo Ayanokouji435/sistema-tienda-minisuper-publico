@@ -93,7 +93,7 @@ def estado_arranque() -> dict[str, Any]:
 
 
 async def _tarea_mantenimiento() -> None:
-    """Cierra conexiones inactivas en jornadas largas (install_runtime_health_checks)."""
+    """Cierra conexiones inactivas en jornadas largas."""
     intervalo = config.APP_MAINTENANCE_INTERVAL_MIN * 60
     while True:
         await asyncio.sleep(intervalo)
@@ -104,6 +104,17 @@ async def _tarea_mantenimiento() -> None:
             raise
         except Exception:
             logger.exception("Fallo el mantenimiento periodico de conexiones SQL")
+
+
+async def _tarea_reportes() -> None:
+    from .routers.analisis_router import generar_pendientes
+
+    while True:
+        try:
+            await asyncio.to_thread(generar_pendientes)
+        except Exception:
+            logger.exception("No se pudo revisar la programación de reportes")
+        await asyncio.sleep(900)
 
 
 async def _tarea_cobros() -> None:
@@ -177,12 +188,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # 5) Mantenimiento periodico, equivalente a install_runtime_health_checks.
     tarea = asyncio.create_task(_tarea_mantenimiento(), name="mantenimiento-sql")
+    reportes = asyncio.create_task(_tarea_reportes(), name="reportes") if _estado["esquema_listo"] else None
     cobros = asyncio.create_task(_tarea_cobros(), name="cobros") if _estado["esquema_listo"] else None
 
     try:
         yield
     finally:
-        for proceso in (cobros, tarea):
+        for proceso in (reportes, cobros, tarea):
             if proceso is not None:
                 proceso.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

@@ -1,3 +1,5 @@
+import { esGranelUnidad, unidadCorta } from '../utils/cantidades'
+import { TiendasLocales } from '../components/TiendasLocales'
 import { useAccion } from '../api/useAccion'
 import { useState, type FormEvent } from 'react'
 import client, { objectsToTable } from '../api/client'
@@ -57,14 +59,15 @@ export function SucursalesPage() {
     if (!fila) return
     const f = new FormData(e.currentTarget)
     const destino = Number(f.get('destino')), cantidad = Number(f.get('cantidad'))
-    const unidad = fila.unidad_medida === 'granel' ? ' g' : ' piezas'
+    const unidad = esGranelUnidad(fila.unidad_medida) ? ' g' : ' piezas'
     confirmar({ datos: { operacion, origen, destino, producto: fila.id_producto, lote: fila.lote, cantidad, motivo: f.get('motivo') },
       texto: 'Mover ' + cantidad + unidad + ' de ' + fila.producto + (fila.codigo ? ' · lote ' + fila.codigo : '') +
         ' desde ' + nombre(origen) + ' a ' + nombre(destino) + '. Los dos inventarios se actualizarán al confirmar.' })
   }
 
   return <div className="space-y-5">
-    <SectionCard titulo="Existencias por sucursal" subtitulo="La caja y las compras operan en Matriz. Las demás sucursales reciben y devuelven mercancía mediante traspasos."
+    <TiendasLocales />
+    <SectionCard titulo="Existencias por sucursal vinculada" subtitulo="La caja y las compras operan en Matriz. Las demás sucursales reciben y devuelven mercancía mediante traspasos."
       acciones={<button className="btn btn-ghost" onClick={consulta.reload}>Actualizar</button>}>
       <div className="space-y-4 p-4 text-sm">
         <form key={operacion} className="flex flex-wrap items-end gap-3" onSubmit={e => {
@@ -90,7 +93,7 @@ export function SucursalesPage() {
             <label className="min-w-0 md:col-span-2"><span className="label">Producto y lote</span>
               <select className="input" required value={seleccion} onChange={e => seleccionar(e.target.value)}>
                 <option value="">Seleccionar existencias</option>
-                {filas.map(s => <option key={clave(s)} value={clave(s)}>{s.producto} · {s.codigo ?? 'Sin lote'} · {s.cantidad} {s.unidad_medida === 'granel' ? 'g' : 'pzas.'}</option>)}
+                {filas.map(s => <option key={clave(s)} value={clave(s)}>{s.producto} · {s.codigo ?? 'Sin lote'} · {s.cantidad} {unidadCorta(s.unidad_medida)}</option>)}
               </select>
             </label>
             <label><span className="label">Destino</span>
@@ -99,7 +102,7 @@ export function SucursalesPage() {
                 {datos.sedes.filter(s => s.id !== origen).map(opcionSede)}
               </select>
             </label>
-            <label><span className="label">Cantidad {fila?.unidad_medida === 'granel' ? 'en gramos' : 'en piezas'}</span>
+            <label><span className="label">Cantidad {esGranelUnidad(fila?.unidad_medida) ? 'en gramos' : 'en piezas'}</span>
               <input className="input" name="cantidad" type="number" required min={1} step={1} max={fila?.cantidad} /></label>
             <label><span className="label">Motivo</span><input className="input" name="motivo" required minLength={3} maxLength={120} /></label>
             <button disabled={!fila} className="btn btn-primary self-end">Revisar traspaso</button>

@@ -18,10 +18,25 @@ from fastapi import FastAPI
 from backend import db, fechas, operaciones, respaldos, tickets
 from backend.branding import Marca
 from desktop import impresion
-from desktop.main import servidor_local
+from desktop.main import ejecutar_interfaz, servidor_local
 
 
 class TiendaTest(unittest.TestCase):
+    def test_ventana_principal_usa_la_api_local_y_conecta_pantalla_cliente(self):
+        visor = Mock(settings={})
+        with (
+            patch.dict(sys.modules, webview=visor),
+            patch("backend.branding.leer_marca", return_value=Mock(titulo="Tienda de prueba")),
+            patch("desktop.pantalla_cliente.conectar") as conectar,
+            patch("desktop.main.INSTALADO", False),
+        ):
+            ejecutar_interfaz(17684, sin_ventana=False)
+        visor.create_window.assert_called_once()
+        self.assertEqual(visor.create_window.call_args.args, ("Tienda de prueba", "http://127.0.0.1:17684/"))
+        conectar.assert_called_once_with(visor.create_window.return_value)
+        self.assertTrue(visor.settings["ALLOW_DOWNLOADS"])
+        visor.start.assert_called_once()
+
     def test_cierra_la_api_aunque_falle_la_ventana(self):
         eventos = []
 

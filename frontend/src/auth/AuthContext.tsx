@@ -10,6 +10,9 @@ interface AuthContextValue {
   loading: boolean
   login: (usuario: string, password: string) => Promise<void>
   logout: () => Promise<void>
+  bloquear: () => Promise<void>
+  conPin: boolean
+  desbloquear: (pin: string) => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -17,8 +20,30 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const bdConectada = useConexion()
   const sinConexion = bdConectada === false
+  const [conPin, permitirPin] = useState(false)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
+
+  async function bloquear() {
+    setUser(null)
+    permitirPin(false)
+    try {
+      const res = await client.post('/api/acceso/bloquear')
+      permitirPin(res.data.pin)
+      limpiarActividad()
+    } catch {
+      // La sesión local queda oculta aunque la base no responda.
+    }
+  }
+
+  useEffect(() => {
+    function cerrada() {
+      setUser(null)
+      permitirPin(true)
+    }
+    window.addEventListener('sesion-bloqueada', cerrada)
+    return () => window.removeEventListener('sesion-bloqueada', cerrada)
+  }, [])
 
   useEffect(() => {
     if (sinConexion || !loading) return
@@ -31,9 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!activo) return
         if (inactividadExpirada()) {
           // No se reanuda una sesión que quedó abierta más allá del límite.
-          limpiarActividad()
-          void client.post('/api/auth/logout').catch(() => {})
-          setUser(null)
+          void bloquear()
           return
         }
         marcarActividad()
@@ -45,7 +68,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           activo = false
           return
         }
-        if (activo) setUser(null)
+        if (activo) {
+          permitirPin(error.response?.status === 423)
+          setUser(null)
+        }
       })
       .finally(() => {
         if (activo) setLoading(false)
@@ -60,12 +86,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       bdConectada,
       user,
       loading,
+      bloquear, conPin,
+      desbloquear: async pin => {
+        const response = await client.post<AuthUser>('/api/acceso/desbloquear', { pin })
+        marcarActividad(true)
+        permitirPin(false)
+        setUser(response.data)
+      },
       login: async (usuario, password) => {
         const response = await client.post<{ user: AuthUser }>('/api/auth/login', {
           usuario,
           password,
         })
         marcarActividad(true)
+        permitirPin(false)
         setUser(response.data.user)
       },
       logout: async () => {
@@ -76,7 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(null)
       },
     }),
-    [user, loading, bdConectada],
+    [user, loading, bdConectada, conPin],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

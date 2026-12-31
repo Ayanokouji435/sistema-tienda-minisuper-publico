@@ -6,6 +6,7 @@ Arranque:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -15,16 +16,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import autorizaciones, db
+from . import autorizaciones, db, seguridad
 from .auth import SESSION_COOKIE
 from .bootstrap import lifespan
 from .routers import (
     abasto_router,
+    acceso_router,
+    analisis_router,
+    apartados_router,
     auth_router,
     catalogos_router,
     cfdi_router,
     clientes_router,
     config_router,
+    control_router,
+    servicios_router,
+    timbrado_router,
     dashboard_router,
     devoluciones_router,
     exportes_router,
@@ -34,6 +41,8 @@ from .routers import (
     importacion_router,
     historial_router,
     operaciones_router,
+    pedidos_router,
+    precios_router,
     reportes_router,
     respaldos_router,
     salud_router,
@@ -47,7 +56,7 @@ _DOCS_ACTIVOS = (os.getenv("ENABLE_API_DOCS") or "").strip().lower() in {"1", "t
 app = FastAPI(
     title="Sistema Tienda API",
     description="API de la migracion de interfaz a React",
-    version="1.0.4",
+    version="1.0.5",
     lifespan=lifespan,
     # Swagger y OpenAPI no se publican en la instalacion de escritorio.
     docs_url="/docs" if _DOCS_ACTIVOS else None,
@@ -99,6 +108,16 @@ async def seguridad_http(request: Request, call_next):
             content={"detail": "Solicitud no permitida: falta la cabecera CSRF."},
         )
     response = await call_next(request)
+    actor = getattr(request.state, "actor", None)
+    ruta = request.scope.get("route")
+    if actor and ruta and request.method in _METODOS_INSEGUROS:
+        # Sólo la plantilla de ruta y claves numéricas. Nunca el cuerpo ni la consulta.
+        ids = " ".join(f"{k}={v}" for k, v in request.path_params.items() if type(v) is int)
+        await asyncio.to_thread(
+            seguridad.auditar, actor, ruta.name, 200 <= response.status_code < 300,
+            request.client.host if request.client else "",
+            f"{request.method} {ruta.path} {ids} · HTTP {response.status_code}",
+        )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -116,12 +135,18 @@ async def seguridad_http(request: Request, call_next):
 
 for router in (
     abasto_router.router,
+    acceso_router.router,
+    analisis_router.router,
+    apartados_router.router,
     autorizaciones.router,
     auth_router.router,
     catalogos_router.router,
     cfdi_router.router,
     clientes_router.router,
     config_router.router,
+    control_router.router,
+    servicios_router.router,
+    timbrado_router.router,
     config_router.identidad_router,
     dashboard_router.router,
     devoluciones_router.router,
@@ -132,6 +157,8 @@ for router in (
     importacion_router.router,
     historial_router.router,
     operaciones_router.router,
+    pedidos_router.router,
+    precios_router.router,
     reportes_router.router,
     respaldos_router.router,
     salud_router.router,

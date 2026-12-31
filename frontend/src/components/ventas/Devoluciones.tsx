@@ -1,7 +1,9 @@
+import { unidadCorta } from '../../utils/cantidades'
 import { useState, type FormEvent } from 'react'
 import client, { errorMessage } from '../../api/client'
 import { useApi } from '../../api/useApi'
 import { dinero } from '../../utils/csv'
+import { fechaHoraLocal } from '../../utils/fechas'
 import { ErrorState, LoadingState } from '../ui/Status'
 
 interface Linea {
@@ -154,7 +156,7 @@ export function Devoluciones({ venta, actualizar }: { venta: number; actualizar:
         <div key={h.id_devolucion} className="rounded-xl bg-slate-50 p-3">
           <strong>{h.tipo === 'CANCELACION' ? 'Cancelación' : 'Devolución'} #{h.id_devolucion} · {dinero(h.efectivo + h.electronico + h.credito)}</strong>
           {h.credito > 0 && <p>Ajuste de deuda {dinero(h.credito)} · Efectivo devuelto {dinero(h.efectivo)}</p>}
-          <p>{new Date(h.fecha).toLocaleString('es-MX')} · {h.responsable}</p>
+          <p>{fechaHoraLocal(h.fecha)} · {h.responsable}</p>
           <p className="break-words">{h.motivo} {h.referencia && '· Folio externo ' + h.referencia}</p>
         </div>
       ))}
@@ -193,7 +195,7 @@ export function Devoluciones({ venta, actualizar }: { venta: number; actualizar:
           <legend className="font-bold">{cancelar ? 'Cancelar toda la venta y reponer los productos' : 'Seleccionar artículos para devolución'}</legend>
           {!cancelar && <p className="mt-1">Marca Reponer solo si la mercancía puede volver a venderse.</p>}
           {disponibles.map(p => <div key={p.id_detalle} className="flex flex-wrap items-center gap-3">
-            <label className="grow">{p.nombre} · {p.disponible} {p.unidad_medida === 'granel' ? 'g' : 'pzas.'}
+            <label className="grow">{p.nombre} · {p.disponible} {unidadCorta(p.unidad_medida)}
               {!cancelar && <input type="number" className="input mt-1" min="0" max={p.disponible}
                 step="1" name={'cantidad-' + p.id_detalle} placeholder="Cantidad a devolver" />}
             </label>

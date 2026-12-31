@@ -1,4 +1,4 @@
-SISTEMA TIENDA MINISUPER 1.0.4 · APLICACIÓN DE ESCRITORIO
+SISTEMA TIENDA MINISUPER 1.0.5 · APLICACIÓN DE ESCRITORIO
 
 Instala Sistema Tienda MiniSuper con MiniSuper-Instalador.exe. El asistente muestra los
 componentes necesarios, elige la carpeta y crea accesos en Escritorio

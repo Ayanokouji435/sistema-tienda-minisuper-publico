@@ -5,23 +5,16 @@ from __future__ import annotations
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query
 
 from .. import fechas, formatos, reportes
 from ..auth import Administrador
 from ..utils import json_safe
-from .filtros import fecha_iso, rango_fechas
+from .filtros import rango_fechas
 
 # Sin prefijo: así un único router (el que ya registra app.py) expone tanto
 # /api/reportes/* como /api/periodos.
 router = APIRouter(tags=["reportes"])
-
-RESUMENES = {
-    "ventas": reportes.fetch_sales_summary,
-    "compras": reportes.fetch_purchase_summary,
-    "inventario": reportes.fetch_inventory_summary,
-    "corte": reportes.fetch_cash_summary,
-}
 
 PERIODOS = ("HOY", "SEMANA", "QUINCENA", "MES", "MES_ANTERIOR", "CUSTOM")
 PATRON_PERIODO = "^(HOY|SEMANA|QUINCENA|MES|MES_ANTERIOR|CUSTOM)$"
@@ -35,7 +28,7 @@ def _resumen_textual(
     compras: dict[str, Any],
     inventario: dict[str, Any],
     corte: dict[str, Any],
-    variacion_pct: float,
+    variacion_pct: float | None,
 ) -> str:
     """Texto de resumen para la impresión/PDF del frontend, con fechas dd/MM/yyyy."""
     return "\n".join(
@@ -44,11 +37,13 @@ def _resumen_textual(
             f"Periodo: {etiqueta} ({formatos.fecha_mx_segura(fecha_ini)} a {formatos.fecha_mx_segura(fecha_fin)})",
             "",
             "Ventas",
+            f"- Ventas originales: ${ventas.get('bruto', ventas.get('total', 0)):,.2f}",
+            f"- Devoluciones y cancelaciones: ${ventas.get('devoluciones', 0):,.2f}",
             f"- Ventas netas: ${float(ventas.get('total', 0) or 0):,.2f}",
             f"- Transacciones: {ventas.get('transacciones', 0)}",
             f"- Ticket promedio: ${float(ventas.get('ticket_promedio', 0) or 0):,.2f}",
             f"- Método de pago más usado: {ventas.get('metodo_pago', 'N/D')}",
-            f"- Utilidad estimada: ${float(ventas.get('utilidad', 0) or 0):,.2f}",
+            f"- Utilidad bruta estimada: ${float(ventas.get('utilidad', 0) or 0):,.2f}",
             "",
             "Compras",
             f"- Total comprado: ${float(compras.get('total', 0) or 0):,.2f}",
@@ -56,12 +51,13 @@ def _resumen_textual(
             "",
             "Inventario",
             f"- Valor total inventario: ${float(inventario.get('valor_total', 0) or 0):,.2f}",
-            f"- Productos stock bajo: {len(inventario.get('low_rows', []))}",
+            f"- Stock bajo y agotado: {len(inventario.get('low_rows', []))}",
             f"- Productos sin movimiento: {len(inventario.get('no_move_rows', []))}",
             "",
             "Corte de caja",
-            f"- Total periodo: ${float(corte.get('total', 0) or 0):,.2f}",
-            f"- Comparativa vs periodo anterior: {variacion_pct:.2f}%",
+            f"- Cobros netos sin crédito: ${float(corte.get('total', 0) or 0):,.2f}",
+            (f"- Comparativa vs periodo anterior: {variacion_pct:.2f}%"
+             if variacion_pct is not None else "- Sin base de comparación en el periodo anterior"),
         ]
     )
 
@@ -76,12 +72,7 @@ def periodos(
     """Rango de fechas y etiqueta del legado para uno de los 6 periodos."""
     inicio_custom = fin_custom = None
     if tipo == "CUSTOM":
-        inicio, fin = rango_fechas(desde, hasta)
-        if not inicio or not fin:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="El periodo CUSTOM requiere 'desde' y 'hasta' (YYYY-MM-DD).",
-            )
+        inicio, fin = rango_fechas(desde, hasta, comparar=True)
         inicio_custom, fin_custom = date.fromisoformat(inicio), date.fromisoformat(fin)
 
     inicio, fin, etiqueta = fechas.get_period_dates(tipo, inicio_custom, fin_custom)
@@ -100,34 +91,15 @@ def periodos(
 @router.get("/api/reportes/comparativo")
 def comparativo(_user: Administrador, desde: str = "", hasta: str = "") -> dict[str, Any]:
     """Ventas vs compras, utilidad y corte comparado con el periodo anterior."""
-    if not desde or not hasta:
-        inicio_periodo, fin_periodo, etiqueta = fechas.get_period_dates("MES")
-        desde = desde or inicio_periodo.isoformat()
-        hasta = hasta or fin_periodo.isoformat()
-    else:
-        inicio_periodo, fin_periodo = (
-            date.fromisoformat(fecha_iso(desde, "desde")),
-            date.fromisoformat(fecha_iso(hasta, "hasta")),
-        )
-        _, _, etiqueta = fechas.get_period_dates(
-            "CUSTOM", date.fromisoformat(desde), date.fromisoformat(hasta)
-        )
-
-    inicio, fin = rango_fechas(desde, hasta)
-    anterior_inicio, anterior_fin = fechas.previous_period_range(
-        date.fromisoformat(inicio), date.fromisoformat(fin)
-    )
-    anterior_ini_s, anterior_fin_s = anterior_inicio.isoformat(), anterior_fin.isoformat()
-
-    ventas = json_safe(reportes.fetch_sales_summary(inicio, fin))
-    compras = json_safe(reportes.fetch_purchase_summary(inicio, fin))
-    inventario = json_safe(reportes.fetch_inventory_summary(inicio, fin))
-    corte_actual = json_safe(reportes.fetch_cash_summary(inicio, fin))
-    corte_anterior = json_safe(reportes.fetch_cash_summary(anterior_ini_s, anterior_fin_s))
-    variacion = fechas.percent_change(
-        float(corte_actual.get("total", 0) or 0),
-        float(corte_anterior.get("total", 0) or 0),
-    )
+    primero, hoy, etiqueta = fechas.get_period_dates("MES")
+    desde, hasta = desde.strip(), hasta.strip()
+    if desde or hasta:
+        etiqueta = "Rango personalizado"
+    inicio, fin = rango_fechas(desde or primero.isoformat(), hasta or hoy.isoformat(), comparar=True)
+    datos = json_safe(reportes.datos_reporte(inicio, fin))
+    ventas, compras, inventario = datos["sales"], datos["purchases"], datos["inventory"]
+    corte_actual, corte_anterior = datos["cash"], datos["cash_prev"]
+    variacion = reportes.variacion_caja(corte_actual, corte_anterior)
     resumen = _resumen_textual(
         etiqueta, inicio, fin, ventas, compras, inventario, corte_actual, variacion
     )
@@ -139,8 +111,8 @@ def comparativo(_user: Administrador, desde: str = "", hasta: str = "") -> dict[
             "desde_mx": formatos.fecha_mx_segura(inicio),
             "hasta_mx": formatos.fecha_mx_segura(fin),
             "etiqueta": etiqueta,
-            "anterior_desde": anterior_ini_s,
-            "anterior_hasta": anterior_fin_s,
+            "anterior_desde": datos["anterior_desde"],
+            "anterior_hasta": datos["anterior_hasta"],
             "ventas": ventas,
             "compras": compras,
             "inventario": inventario,
@@ -160,5 +132,5 @@ def resumen(
     desde: str = "2020-01-01",
     hasta: str = "2030-12-31",
 ) -> dict[str, Any]:
-    inicio, fin = rango_fechas(desde, hasta)
-    return json_safe(RESUMENES[tipo](inicio, fin))
+    inicio, fin = rango_fechas(desde, hasta, completo=True)
+    return json_safe(reportes.resumen_seccion(tipo, inicio, fin))

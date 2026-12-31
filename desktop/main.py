@@ -23,6 +23,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import UUID
 
 from dotenv import load_dotenv
 
@@ -209,6 +210,8 @@ def main() -> None:
         help="Ejecutar el respaldo automático sin abrir la interfaz",
     )
     parser.add_argument("--respaldo-automatico", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--otra-caja", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--sede", type=UUID, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     from desktop import setup_runtime
@@ -223,6 +226,17 @@ def main() -> None:
     else:
         _cargar_env_externo()
 
+    if args.sede:
+        from desktop import tiendas
+
+        # El respaldo programado puede abrirse antes que la aplicación principal.
+        if INSTALADO and respaldo:
+            setup_runtime.iniciar_docker()
+            setup_runtime.docker(["start", os.environ["DB_DOCKER_CONTAINER"]], 60)
+        tiendas.seleccionar(args.sede, setup_runtime.DATA)
+    if args.otra_caja:
+        os.environ["MINISUPER_CAJA_ADICIONAL"] = "1"
+
     if respaldo:
         asegurar_base_de_datos()
         raise SystemExit(ejecutar_backup_auto())
@@ -231,7 +245,9 @@ def main() -> None:
         import ctypes
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MiniSuper.Desktop")
-        mutex = setup_runtime.instancia_unica()
+        if args.otra_caja and not setup_runtime.READY.exists():
+            raise RuntimeError("Termina la configuración de la caja principal.")
+        mutex = True if args.otra_caja else setup_runtime.instancia_unica()
         if mutex is None:
             if args.comprobar or args.configurar:
                 raise RuntimeError("Cierra la caja antes de ejecutar la comprobación.")
@@ -259,6 +275,7 @@ def main() -> None:
 
     from backend.app import app
 
+    app.state.escritorio = not (args.no_window or args.comprobar or args.configurar)
     servidor = uvicorn.Server(
         uvicorn.Config(
             app,
@@ -314,7 +331,7 @@ def ejecutar_interfaz(puerto: int, sin_ventana: bool) -> None:
         background_color="#0f172a",
     )
     pantalla_cliente.conectar(ventana)
-    if INSTALADO:
+    if INSTALADO and not os.getenv("MINISUPER_CAJA_ADICIONAL") and not os.getenv("MINISUPER_SEDE"):
         from backend.app import app
         from desktop.actualizaciones import Actualizador
         from desktop.setup_runtime import DATA

@@ -15,6 +15,7 @@ from ..auth import Administrador
 from ..branding import leer_marca
 from ..fechas import get_cdmx_now_naive
 from ..utils import json_safe
+from .filtros import validar_limites
 
 router = APIRouter(prefix="/api/finanzas", tags=["finanzas"])
 Dinero = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
@@ -164,7 +165,8 @@ def conciliar(datos: Conciliacion, user: Administrador):
 
 @router.get("")
 def consultar(user: Administrador, desde: date, hasta: date):
-    if hasta < desde or (hasta - desde).days > 365 or hasta == date.max:
+    validar_limites(desde, hasta)
+    if (hasta - desde).days > 365:
         raise HTTPException(422, "Selecciona un período de hasta 366 días.")
     fechas = (desde, hasta + timedelta(days=1))
     with db.sql_cursor() as cur:
@@ -209,8 +211,7 @@ def consultar(user: Administrador, desde: date, hasta: date):
             DECLARE @inicio DATE=?, @fin DATE=?;
             SELECT
               (SELECT ISNULL(SUM(total),0) FROM dbo.v_ventas_netas WHERE fecha>=@inicio AND fecha<@fin) ventas,
-              (SELECT ROUND(ISNULL(SUM(costo),0),2) FROM dbo.v_costo_neto WHERE fecha>=@inicio AND fecha<@fin) costo,
-              (SELECT COUNT(*) FROM dbo.v_costo_neto WHERE fecha>=@inicio AND fecha<@fin AND (estimado=1 OR costo=0)) estimadas,
+              costos.costo, costos.estimadas,
               (SELECT ISNULL(SUM(costo_perdida),0) FROM dbo.inventario_ajuste WHERE fecha>=@inicio AND fecha<@fin) mermas,
               (SELECT ISNULL(SUM(comision),0) FROM dbo.conciliacion WHERE fecha>=@inicio AND fecha<@fin) comisiones,
               (SELECT ISNULL(SUM(total),0) FROM dbo.v_caja_neta WHERE fecha>=@inicio AND fecha<@fin) cobrado,
@@ -218,6 +219,8 @@ def consultar(user: Administrador, desde: date, hasta: date):
                WHERE k.a_credito=0 AND c.fecha>=@inicio AND c.fecha<@fin) compras_contado,
               (SELECT COUNT(*) FROM dbo.compra c WHERE c.fecha>=@inicio AND c.fecha<@fin
                AND NOT EXISTS(SELECT 1 FROM dbo.condicion_compra k WHERE k.id_compra=c.id_compra)) compras_sin_datos
+            FROM (SELECT ISNULL(SUM(costo),0) costo,ISNULL(SUM(estimadas),0) estimadas
+                  FROM dbo.costos_periodo(@inicio,@fin)) costos
             """, *fechas)[0]
     for tipo, campo in (("GASTO", "gastos"), ("ABONO", "abonos"), ("PROVEEDOR", "pagos_proveedor")):
         resumen[campo] = sum(m["importe"] for m in movimientos if m["tipo"] == tipo)

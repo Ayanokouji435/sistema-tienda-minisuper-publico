@@ -115,7 +115,7 @@ class Actualizador:
 
         threading.Thread(target=comprobar_periodicamente, daemon=True).start()
 
-    def solicitar(self, version: str) -> bool:
+    def solicitar(self, version: str, antes_de_cerrar: Callable | None = None) -> bool:
         with self._lock:
             if self.solicitada or not self.disponible or version != self.disponible.version:
                 return False
@@ -123,6 +123,8 @@ class Actualizador:
                 return False
             self.solicitada = True
             try:
+                if antes_de_cerrar:
+                    antes_de_cerrar()
                 self.cerrar()
             except Exception:
                 self.solicitada = False

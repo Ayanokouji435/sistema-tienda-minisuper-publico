@@ -3,15 +3,24 @@
 from __future__ import annotations
 
 import json
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 import pyodbc
+from fastapi import HTTPException
 
 from .fechas import get_cdmx_now_naive
 from .formatos import is_granel_unit
 from .turnos import turno_venta
+from .utils import centavos
 from . import fidelidad, lotes
+
+
+def precio_unitario(valor: Decimal) -> Decimal:
+    """Precio por pieza o gramo en las columnas DECIMAL(12,6) de la caja."""
+    if not Decimal("0.0000005") <= valor < Decimal("999999.9999995"):
+        raise HTTPException(422, "El precio por pieza o gramo está fuera del intervalo de la caja.")
+    return valor.quantize(Decimal("0.000001"), ROUND_HALF_UP)
 
 
 def base_linea(cantidad: int, unidad: str | None, precio: Decimal) -> Decimal:
@@ -24,7 +33,12 @@ def total_linea(
 ) -> Decimal:
     """Redondea cada partida igual que las columnas calculadas de SQL Server."""
     neto = base_linea(cantidad, unidad, precio) - descuento
-    return max(Decimal(0), neto).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return centavos(max(Decimal(0), neto))
+
+
+def validar_importe(cantidad: int, precio_db: Decimal, importe: Decimal, descuento: Decimal = Decimal(0)) -> None:
+    if total_linea(cantidad, "pieza", precio_db, descuento) != importe:
+        raise HTTPException(422, "La precisión del precio unitario cambia el importe. Revisa la partida.")
 
 
 def guardar_venta(
@@ -59,9 +73,8 @@ def guardar_venta(
         raise RuntimeError("El pago de la venta no coincide con sus partidas.")
     cur.execute(
         "INSERT dbo.costo_venta(id_detalle,costo,divisor,estimado) "
-        "SELECT d.id_detalle,COALESCE(NULLIF(p.costo_promedio,0),p.precio_compra,0),"
-        "CASE WHEN p.unidad_medida='granel' THEN 1000 ELSE 1 END,0 "
-        "FROM dbo.detalle_venta d JOIN dbo.producto p ON p.id_producto=d.id_producto WHERE d.id_venta=?",
+        "SELECT d.id_detalle,p.costo,p.divisor,0 FROM dbo.detalle_venta d "
+        "JOIN dbo.v_costo_producto p ON p.id_producto=d.id_producto WHERE d.id_venta=?",
         venta,
     )
     for item in detalle:

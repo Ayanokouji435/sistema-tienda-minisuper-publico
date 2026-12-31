@@ -1,6 +1,6 @@
 /** Tipos y utilidades compartidas por los carritos de ventas y compras. */
 import type { CellValue, TableData } from '../../types'
-import { esGranelUnidad, numeroSeguro } from '../../utils/cantidades'
+import { esGranelUnidad, esProductoGranel, numeroSeguro } from '../../utils/cantidades'
 
 export { cantidadCarrito as formatearCantidad, esGranelUnidad } from '../../utils/cantidades'
 
@@ -8,6 +8,10 @@ export interface ProductoCarrito {
   id: number
   nombre: string
   precioVenta: number
+  paquete?: number
+  caja?: number
+  minimo?: number
+  mayoreo?: number
   /** Catálogo: precio de compra (en $/kg si granel). Puede venir en NULL. */
   precioCompra: number
   /** Catálogo: costo promedio (en $/kg si granel). Puede venir en NULL. */
@@ -52,6 +56,10 @@ export interface PromocionActiva {
   hay_promocion?: boolean
 }
 
+export function detalleProducto(item: ItemCarrito) {
+  return { id_producto: item.idProducto, cantidad: item.cantidad }
+}
+
 export interface OpcionSimple {
   id: number
   nombre: string
@@ -93,6 +101,9 @@ export interface VentaPayload {
 }
 
 export interface CompraPayload {
+  crear_pedido?: string
+  recepcion?: { pedido: number; revision: number }
+  factura_xml?: string
   id_proveedor: number
   a_credito: boolean
   numero_factura: string | null
@@ -108,6 +119,7 @@ export interface RespuestaVenta {
 }
 
 export interface RespuestaCompra {
+  id_pedido?: number
   ok: boolean
   id_compra: number
   total: number
@@ -134,13 +146,12 @@ export const TIPOS_UNIDAD_COMPRA = [
  * Costo sugerido: precio_compra -> costo_promedio; si ninguno es > 0, cero.
  * Nunca usa el precio de venta: en roles sin acceso al costo daría una
  * sugerencia engañosa. Los valores ya están en unidades de UI ($/kg en
- * granel); el backend aplica `ui_price_to_db` al guardar, así que NO se
- * divide aquí.
+ * granel); el servidor convierte el importe a precio por gramo al guardar.
  */
 export function costoInicialCompra(producto: ProductoCarrito): number {
   for (const candidato of [producto.precioCompra, producto.costoPromedio]) {
     const valor = numeroSeguro(candidato)
-    if (valor > 0) return valor
+    if (valor > 0) return Number(valor.toFixed(producto.esGranel ? 3 : 6))
   }
   return 0
 }
@@ -191,10 +202,6 @@ export function normalizarPromocion(datos: PromocionActiva | null | undefined): 
   }
 }
 
-function indiceColumna(columnas: string[], nombre: string): number {
-  return columnas.findIndex((columna) => columna.trim().toLowerCase() === nombre)
-}
-
 function aNumero(valor: CellValue): number {
   return numeroSeguro(typeof valor === 'number' ? valor : String(valor ?? '').replace(/,/g, ''))
 }
@@ -203,37 +210,44 @@ function aTexto(valor: CellValue): string {
   return valor === null || valor === undefined ? '' : String(valor).trim()
 }
 
-function celda(columnas: string[], fila: CellValue[], nombre: string): CellValue {
-  const indice = indiceColumna(columnas, nombre)
-  return indice >= 0 ? fila[indice] : null
+function opcionesValidas<T extends OpcionSimple>(
+  datos: TableData | null,
+  convertir: (opcion: OpcionSimple, celda: (nombre: string) => CellValue) => T,
+): T[] {
+  if (!datos) return []
+  const indices = new Map<string, number>()
+  datos.columns.forEach((columna, indice) => {
+    const clave = columna.trim().toLowerCase()
+    if (!indices.has(clave)) indices.set(clave, indice)
+  })
+  const resultado: T[] = []
+  for (const fila of datos.rows) {
+    const celda = (clave: string) => fila[indices.get(clave) ?? -1] ?? null
+    const id = aNumero(celda('id'))
+    const nombre = aTexto(celda('nombre'))
+    if (id > 0 && nombre) resultado.push(convertir({ id, nombre }, celda))
+  }
+  return resultado
 }
 
 export function productosDesdeTabla(datos: TableData | null): ProductoCarrito[] {
-  if (!datos) return []
-  return datos.rows
-    .map((fila) => ({
-      id: aNumero(celda(datos.columns, fila, 'id')),
-      nombre: aTexto(celda(datos.columns, fila, 'nombre')),
-      precioVenta: aNumero(celda(datos.columns, fila, 'precio_venta')),
-      precioCompra: aNumero(celda(datos.columns, fila, 'precio_compra')),
-      costoPromedio: aNumero(celda(datos.columns, fila, 'costo_promedio')),
-      stock: aNumero(celda(datos.columns, fila, 'stock')),
-      unidadMedida: aTexto(celda(datos.columns, fila, 'unidad_medida')) || 'pieza',
-      codigoBarras: aTexto(celda(datos.columns, fila, 'codigo_barras')),
-      marca: aTexto(celda(datos.columns, fila, 'marca')),
-      esGranel:
-        aNumero(celda(datos.columns, fila, 'es_granel')) === 1 ||
-        esGranelUnidad(aTexto(celda(datos.columns, fila, 'unidad_medida'))),
-    }))
-    .filter((producto) => producto.id > 0 && producto.nombre !== '')
+  return opcionesValidas(datos, (opcion, celda) => ({
+    ...opcion,
+    paquete: aNumero(celda('paquete')),
+    caja: aNumero(celda('caja')),
+    minimo: aNumero(celda('minimo')),
+    mayoreo: aNumero(celda('mayoreo')),
+    precioVenta: aNumero(celda('precio_venta')),
+    precioCompra: aNumero(celda('precio_compra')),
+    costoPromedio: aNumero(celda('costo_promedio')),
+    stock: aNumero(celda('stock')),
+    unidadMedida: aTexto(celda('unidad_medida')) || 'pieza',
+    codigoBarras: aTexto(celda('codigo_barras')),
+    marca: aTexto(celda('marca')),
+    esGranel: esProductoGranel(celda('unidad_medida'), celda('es_granel')),
+  }))
 }
 
 export function opcionesDesdeTabla(datos: TableData | null): OpcionSimple[] {
-  if (!datos) return []
-  return datos.rows
-    .map((fila) => ({
-      id: aNumero(celda(datos.columns, fila, 'id')),
-      nombre: aTexto(celda(datos.columns, fila, 'nombre')),
-    }))
-    .filter((opcion) => opcion.id > 0 && opcion.nombre !== '')
+  return opcionesValidas(datos, (opcion) => opcion)
 }

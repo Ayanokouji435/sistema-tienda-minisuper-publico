@@ -1,9 +1,11 @@
+import { Timbrado } from './Timbrado'
 import { useAccion } from '../../api/useAccion'
 import { descargarArchivo } from '../../api/descargas'
 import { useState, type FormEvent } from 'react'
 import client from '../../api/client'
 import { useApi } from '../../api/useApi'
 import { dinero } from '../../utils/csv'
+import { fechaHoraLocal } from '../../utils/fechas'
 
 interface Documento {
   folio: string
@@ -75,11 +77,13 @@ export function FacturaVenta({ venta }: { venta: number }) {
       <summary className="cursor-pointer font-semibold">Factura electrónica · CFDI 4.0</summary>
       {loading && <p role="status">Consultando comprobantes…</p>}
       {data && <div className="mt-3 space-y-3">
-        <p>Venta #{venta} · {new Date(data.fecha).toLocaleString('es-MX')} · <strong>{dinero(data.total)} MXN</strong></p>
+        <p>Venta #{venta} · {fechaHoraLocal(data.fecha)} · <strong>{dinero(data.total)} MXN</strong></p>
         <p>{data.efectivo_mixto > 0 && <>Efectivo {dinero(data.efectivo_mixto)} · </>}
           {data.metodo} {dinero(data.total - data.efectivo_mixto)}</p>
         {data.aviso && <p role="status" className="rounded-lg bg-amber-50 p-3 text-amber-900">{data.aviso}</p>}
-        {!activo && !data.aviso && <p>Revisa los artículos y descuentos del ticket. Para facturar reúne el RFC, nombre o razón social, régimen y código postal fiscal del cliente. Emite la factura en el SAT o con tu proveedor y guarda el XML.</p>}
+        {!activo && !data.aviso && !data.efectivo_mixto && ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA'].includes(data.metodo) &&
+          <Timbrado venta={venta} metodo={data.metodo} recargar={reload} />}
+        {!activo && !data.aviso && <p>Revisa los artículos y descuentos del ticket. Para facturar reúne el RFC, nombre o razón social, régimen y código postal fiscal del cliente. Si ya la emitiste en el SAT o con otro proveedor, vincula el XML aquí.</p>}
         <div className="flex flex-wrap gap-2">
           {!activo && !data.aviso && <a className="btn btn-ghost" rel="noopener noreferrer" target="_blank"
             href="https://wwwmat.sat.gob.mx/aplicacion/75169/servicio-de-facturacion-cfdi-version-4.0-">Facturar en el SAT</a>}
@@ -97,7 +101,7 @@ export function FacturaVenta({ venta }: { venta: number }) {
           <p className="break-words">Emisor · {vista.datos.emisor} · {vista.datos.nombre_emisor}</p>
           <p className="break-words">Receptor · {vista.datos.receptor} · {vista.datos.nombre_receptor}</p>
           <p className="break-words">Timbrado · {vista.datos.fecha} · {dinero(vista.datos.total)} MXN</p>
-          <p>MiniSuper compara el total y revisa la estructura del XML. Verifica el comprobante en el SAT.</p>
+          <p>Se revisaron importes, unidades y cantidades. Confirma los productos y verifica la vigencia en el SAT.</p>
           <label className="block"><input type="checkbox" required name="confirmado" value="true" /> Comprobé la vigencia en el SAT, los RFC y los conceptos de esta venta.</label>
           <div className="flex flex-wrap gap-2">
             <button className="btn btn-primary" disabled={ocupado || loading}>Vincular XML</button>
@@ -107,7 +111,7 @@ export function FacturaVenta({ venta }: { venta: number }) {
         {data.historial.map(f => <article key={f.id} className="space-y-2 rounded-xl bg-slate-50 p-3">
           <p className="break-words font-semibold">{f.motivo ? 'Desvinculado' : 'Vinculado'} · {f.folio}</p>
           <p>Emisor {f.emisor} · Receptor {f.receptor}</p>
-          <p>Archivado el {new Date(f.registrado).toLocaleString('es-MX')}</p>
+          <p>Archivado el {fechaHoraLocal(f.registrado)}</p>
           <button className="btn btn-ghost" disabled={ocupado} onClick={() => ejecutar(async () => {
             await descargarArchivo(ruta + '/' + f.id + '/xml', 'CFDI-' + f.folio + '.xml')
           })}>Descargar XML</button>

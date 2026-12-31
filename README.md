@@ -1,8 +1,8 @@
-# Sistema Tienda MiniSuper 1.0.4
+# Sistema Tienda MiniSuper 1.0.5
 
 Punto de venta para Windows con inventario, compras, caja y reportes. La aplicación abre en pantalla completa y usa SQL Server en Docker.
 
-[Descargar el instalador para Windows x64](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe) · [Manual en PDF](manual/Manual_Usuario_MiniSuper.pdf) · [Guía de instalación](INSTALACION.md)
+[Descargar la versión estable para Windows x64](https://github.com/Ayanokouji435/sistema-tienda-minisuper-publico/releases/latest/download/MiniSuper-Instalador.exe) · [Manual en PDF](manual/Manual_Usuario_MiniSuper.pdf) · [Guía de instalación](INSTALACION.md)
 
 ## Capturas de pantalla
 
@@ -73,12 +73,13 @@ docker compose up -d --wait sqlserver
 docker compose run --rm sql-init
 
 python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install "pip>=26.2"
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 .\.venv\Scripts\python.exe scripts\migrar.py --db Gestion_completa_2 --allow-prod --confirmar Gestion_completa_2
 .\.venv\Scripts\python.exe scripts\crear_dueno.py
 
 cd frontend
-npm install
+npm ci
 npm run build
 cd ..
 
@@ -107,12 +108,20 @@ La guía detallada, con capturas y solución de problemas, está en
 - **Finanzas** muestra la utilidad estimada y el flujo. El dueño gestiona límites, abonos, pagos a proveedores, conciliaciones y PIN de descuento.
 - **Respaldos** permite crear y restaurar archivos `.bak`, programar la tarea diaria o semanal y verificar una segunda copia.
 
+## Cómo conciliar reportes, caja y finanzas
+
+- **Ventas netas**: ventas originales del periodo, incluido el crédito, menos devoluciones y cancelaciones registradas en esas fechas. El historial muestra el importe original y el reembolso acumulado de cada venta. Para conciliar por fecha, usa la hoja **Devoluciones**. Si hoy se devuelve una venta de ayer, el neto de hoy puede ser negativo.
+- **Cobros netos**: excluyen las ventas a crédito. Un pago mixto se reparte entre efectivo y el método electrónico. El corte compara únicamente el efectivo de las ventas menos las devoluciones en efectivo. En el resumen del historial de cortes se toma el último conteo de cada día.
+- **Utilidad bruta estimada**: ventas netas menos costo de ventas. En **Finanzas**, la utilidad antes de impuestos descuenta además gastos, mermas y comisiones. Las compras de mercancía se reflejan en el costo a medida que se vende.
+- **Inventario**: las existencias son actuales. El stock bajo comprende existencias positivas hasta el mínimo del producto, o hasta cinco unidades si no hay un mínimo positivo. Los agotados se cuentan aparte en el panel. Para granel, 1,501 gramos se exportan como 1.501 kg; las cantidades de piezas y kilos no se suman entre sí.
+- **Comparación**: se usan los mismos días de duración inmediatamente anteriores. Con una base de cero no se muestra porcentaje. Si la base es negativa, se divide el cambio entre su valor absoluto.
+
 ## Factura electrónica de una venta
 
-El dueño abre **Ventas**, elige una venta del historial y despliega **Factura electrónica · CFDI 4.0**. Revisa artículos, descuentos, importe y forma de cobro. Desde ahí puede abrir el [servicio gratuito del SAT](https://wwwmat.sat.gob.mx/aplicacion/75169/servicio-de-facturacion-cfdi-version-4.0-) o emitir la factura con su proveedor habitual. El timbrado se realiza fuera de MiniSuper.
+El dueño abre **Ventas**, elige una venta del historial y despliega **Factura electrónica · CFDI 4.0**. Revisa artículos, descuentos, importe y forma de cobro. Puede usar el timbrado configurado con Facturama o vincular un XML emitido por el [servicio gratuito del SAT](https://wwwmat.sat.gob.mx/aplicacion/75169/servicio-de-facturacion-cfdi-version-4.0-) u otro proveedor. Para crédito o pagos mixtos se requiere el XML externo.
 
 1. Selecciona el XML original de ingreso en MXN de una sola venta cerrada, de hasta 2 MB. Pulsa **Revisar XML**.
-2. Compara el emisor, el receptor, los conceptos y el importe. [Verifica la vigencia en el SAT](https://verificacfdi.facturaelectronica.sat.gob.mx/default.aspx). MiniSuper solo revisa la estructura y la coincidencia del total.
+2. Compara el emisor, el receptor y los productos. MiniSuper comprueba la estructura, los importes y las cantidades por partida. Usa un concepto por partida, en piezas (H87 o EA), gramos (GRM) o kilogramos (KGM). [Verifica la vigencia en el SAT](https://verificacfdi.facturaelectronica.sat.gob.mx/default.aspx).
 3. Marca la confirmación y pulsa **Vincular XML**. Puedes descargar el original desde la venta. El archivo se guarda en la base de datos y se incluye en sus respaldos. Protege las copias porque contienen datos fiscales.
 4. Si elegiste una venta equivocada, pulsa **Corregir vínculo** e indica el motivo. El XML queda en el historial. Desvincular, cancelar una venta o devolver artículos en caja no modifica el CFDI en el SAT.
 
@@ -234,7 +243,8 @@ y al proveedor para evitar cobrar dos veces.
 backend/            API FastAPI, autenticación y lógica compartida de la tienda
 frontend/           React + Vite; frontend/dist es lo que carga el escritorio
 desktop/main.py     Lanzador pywebview y respaldos programados
-desktop/qt/         Interfaz clásica PyQt5 e impresión térmica
+desktop/impresion.py Selección de impresoras y coordinación de los envíos
+desktop/qt/         Adaptador PyQt5 para impresión térmica sin ventanas
 sql/233.sql         Esquema base (sin INSERT de datos comerciales)
 sql/migrations/     Migraciones versionadas up/down
 scripts/            Migraciones y creación del primer DUENO
@@ -246,7 +256,7 @@ tests/              Pruebas de regresión
 
 Dentro de `backend/`, los routers validan las solicitudes y los permisos.
 `db.py` gestiona conexiones y transacciones. `operaciones.py` guarda las ventas
-y compras de ambas interfaces. `historial.py`, `reportes.py`, `tickets.py` y
+y compras. `historial.py`, `reportes.py`, `tickets.py` y
 `respaldos.py` agrupan las operaciones de consulta, impresión y mantenimiento.
 
 Para actualizar desde el código fuente, aplica las migraciones antes de abrir
@@ -263,7 +273,9 @@ Haz una copia de la base antes de actualizar.
 Si tenías una tarea semanal que apuntaba al archivo anterior, vuelve a crearla
 desde **Respaldos** para que apunte a `desktop/main.py --backup-auto`.
 
-La interfaz clásica se inicia con `python -m desktop.qt` desde la raíz.
+La única interfaz de la tienda se inicia con `python desktop/main.py`.
+Con el frontend compilado, `python desktop/main.py --comprobar` verifica SQL Server,
+el esquema, la API y los recursos de la interfaz sin abrir la ventana.
 Ejecuta `python -m unittest discover -s tests` para comprobar la lógica local.
 La prueba de integración se habilita cuando `DB_NAME` termina en `_test`.
 Requiere el esquema migrado, el dueño y el cliente inicial. Revierte sus

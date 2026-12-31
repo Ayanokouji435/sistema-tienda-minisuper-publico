@@ -17,7 +17,7 @@ from threading import Lock
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_LOGO_BYTES = 2 * 1024 * 1024
-NOMBRE_PREDETERMINADO = "Sistema Tienda MiniSuper"
+NOMBRE_PREDETERMINADO = os.getenv("MINISUPER_NOMBRE") or "Sistema Tienda MiniSuper"
 SUBTITULO_PREDETERMINADO = ""
 _escritura = Lock()
 _logger = logging.getLogger(__name__)
@@ -29,6 +29,8 @@ class Marca:
     subtitulo: str = SUBTITULO_PREDETERMINADO
     principal: bytes | None = None
     secundario: bytes | None = None
+    pie_ticket: str = "VUELVA PRONTO"
+    pie_reporte: str = ""
 
     @property
     def titulo(self) -> str:
@@ -37,8 +39,12 @@ class Marca:
     def logo(self, tipo: str) -> bytes | None:
         return self.principal if tipo == "principal" else self.secundario or self.principal
 
+    def textos(self) -> dict[str, str]:
+        return {"nombre": self.nombre, "subtitulo": self.subtitulo,
+                "pie_ticket": self.pie_ticket, "pie_reporte": self.pie_reporte}
+
     def datos_publicos(self) -> dict[str, str | bool]:
-        datos = {"nombre": self.nombre, "subtitulo": self.subtitulo}
+        datos = self.textos()
         for tipo in ("principal", "secundario"):
             imagen = self.logo(tipo)
             if imagen:
@@ -69,6 +75,8 @@ def leer_marca() -> Marca:
         return Marca(
             nombre=datos["nombre"],
             subtitulo=datos["subtitulo"],
+            pie_ticket=datos.get("pie_ticket", Marca.pie_ticket),
+            pie_reporte=datos.get("pie_reporte", ""),
             principal=base64.b64decode(datos["principal"], validate=True)
             if datos.get("principal")
             else None,
@@ -97,7 +105,7 @@ def actualizar_marca(**cambios: str | bytes | None) -> Marca:
     archivo = _archivo()
     with _escritura:
         marca = replace(leer_marca(), **cambios)
-        datos = {"nombre": marca.nombre, "subtitulo": marca.subtitulo}
+        datos = marca.textos()
         for tipo in ("principal", "secundario"):
             imagen = getattr(marca, tipo)
             if imagen:

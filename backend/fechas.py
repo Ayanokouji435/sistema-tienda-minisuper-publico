@@ -9,6 +9,10 @@ except ZoneInfoNotFoundError:
     CDMX_TZ = timezone(timedelta(hours=-6))
 
 
+def desde_utc(fecha: datetime) -> datetime:
+    return fecha.replace(tzinfo=timezone.utc).astimezone(CDMX_TZ).replace(tzinfo=None)
+
+
 def get_cdmx_now() -> datetime:
     """Devuelve la fecha y hora actual en la zona horaria de Ciudad de México."""
     return datetime.now(CDMX_TZ)
@@ -38,7 +42,7 @@ def get_period_dates(
     if period_key == "QUINCENA":
         if today.day <= 15:
             start = today.replace(day=1)
-            end = today.replace(day=15)
+            end = today
         else:
             start = today.replace(day=16)
             end = today
@@ -64,8 +68,8 @@ def previous_period_range(start_date: date, end_date: date) -> tuple[date, date]
     return prev_start, prev_end
 
 
-def percent_change(current: float, previous: float) -> float:
-    """Calcula la variación porcentual entre dos valores."""
+def percent_change(current: float, previous: float) -> float | None:
+    """La base cero no admite una variación relativa; indicar la mejora con signo positivo."""
     if previous == 0:
-        return 100.0 if current > 0 else 0.0
-    return ((current - previous) / previous) * 100.0
+        return None
+    return ((current - previous) / abs(previous)) * 100.0

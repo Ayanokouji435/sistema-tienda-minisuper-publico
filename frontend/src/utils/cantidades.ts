@@ -1,5 +1,10 @@
 const UNIDADES_DECIMALES = new Set(['kg', 'kilogramo', 'kilogramos', 'litro', 'litros', 'l'])
 
+export function stockBajo(stock: number, minimo: unknown): boolean {
+  const limite = Number(minimo)
+  return stock > 0 && stock <= (limite > 0 ? limite : 5)
+}
+
 export function numeroSeguro(valor: unknown): number {
   const numero = typeof valor === 'number' ? valor : Number(valor)
   return Number.isFinite(numero) ? numero : 0
@@ -7,6 +12,14 @@ export function numeroSeguro(valor: unknown): number {
 
 export function esGranelUnidad(unidad: unknown): boolean {
   return String(unidad ?? '').trim().toLowerCase() === 'granel'
+}
+
+export function esProductoGranel(unidad: unknown, indicador: unknown): boolean {
+  return numeroSeguro(indicador) === 1 || esGranelUnidad(unidad)
+}
+
+export function unidadCorta(unidad: unknown): string {
+  return esGranelUnidad(unidad) ? 'g' : 'pzas.'
 }
 
 /** Quita ruido visual a números enteros o decimales compactos. */
@@ -45,7 +58,7 @@ function formatearCantidad(
     const enKilos = inventario ? numero >= 1000 && numero % 1000 === 0 : entero >= 1000
     if (enKilos) {
       const kilos = entero / 1000
-      return (carrito ? formatCompactNumber(kilos) : String(kilos)) + ' kg'
+      return `${kilos} kg`
     }
     return (carrito ? String(entero) : entero.toLocaleString('es-MX')) + ' g'
   }

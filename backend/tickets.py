@@ -279,6 +279,7 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "",
     idx_cantidad = cols.index("cantidad") if "cantidad" in cols else None
     idx_precio = cols.index("precio") if "precio" in cols else None
     idx_desc = cols.index("descuento_aplicado") if "descuento_aplicado" in cols else None
+    idx_importe = cols.index("importe") if "importe" in cols else None
 
     for r in rows:
         nombre = escape(str(r[idx_nombre])) if idx_nombre is not None else "Producto"
@@ -291,7 +292,7 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "",
         # importes de miles de pesos en el ticket.
         precio = safe_float(r[idx_precio]) if idx_precio is not None else 0.0
         descuento = safe_float(r[idx_desc]) if idx_desc is not None else 0.0
-        total_linea = importe_linea(
+        total_linea = Decimal(str(r[idx_importe])) if idx_importe is not None else importe_linea(
             int(cantidad), unidad, Decimal(str(precio)), Decimal(str(descuento))
         )
         detail_total += total_linea
@@ -338,7 +339,7 @@ def build_sale_ticket_html(id_venta: int, cashier_name: str, logo_uri: str = "",
         </div>
 
         <div class="thanks">GRACIAS POR TU COMPRA</div>
-        <div class="foot">VUELVA PRONTO</div>
+        <div class="foot">{escape(marca.pie_ticket)}</div>
 
     </body>
     </html>

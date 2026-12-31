@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import secrets
@@ -20,6 +21,8 @@ from . import permisos
 logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = "tienda_sesion"
+if os.getenv("MINISUPER_CAJA_ADICIONAL"):
+    SESSION_COOKIE += "_" + secrets.token_hex(8)
 
 
 def _cookie_secure(request: Request | None = None) -> bool:
@@ -113,13 +116,17 @@ def create_access_token(user: dict[str, Any], *, inicio: datetime | None = None)
 def get_current_user(
     token: Annotated[str | None, Depends(oauth2_scheme)],
     cookie_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
+    request: Request = None,
 ) -> dict[str, Any]:
     """Valida Bearer o la cookie HttpOnly de la sesion de escritorio.
 
     La cookie es el mecanismo normal del navegador; el Bearer se conserva para
     clientes de API y pruebas. Si llegan ambos, prevalece el Bearer.
     """
-    token = token or cookie_token
+    return validar_sesion(token or cookie_token, request)
+
+
+def validar_sesion(token: str | None, request: Request | None, *, bloqueada=False):
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -143,7 +150,8 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
-    usuario = permisos.cuenta(id_empleado)
+    huella = hashlib.sha256(token.encode()).hexdigest()
+    usuario = permisos.cuenta(id_empleado, sesion=huella)
     if not usuario:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -168,10 +176,24 @@ def get_current_user(
                 headers={"WWW-Authenticate": "Bearer"},
             ) from exc
 
+    if bool(usuario.pop("bloqueada", False)) != bloqueada:
+        raise HTTPException(423 if not bloqueada else 409, "La sesión cambió. Revisa el acceso.")
+    if request is not None:
+        request.state.huella = huella
+        request.state.actor = usuario["usuario"]
     usuario["permisos"] = {campo: usuario[campo] for campo in permisos.CAMPOS}
     return usuario
 
 
+def sesion_bloqueada(
+    request: Request,
+    token: Annotated[str | None, Depends(oauth2_scheme)],
+    cookie_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
+):
+    return validar_sesion(token or cookie_token, request, bloqueada=True)
+
+
+SesionBloqueada = Annotated[dict[str, Any], Depends(sesion_bloqueada)]
 UsuarioActual = Annotated[dict[str, Any], Depends(get_current_user)]
 
 
@@ -200,3 +222,7 @@ def require_any_permission(*permisos_requeridos: str) -> Callable[..., dict[str,
         )
 
     return dependency
+
+
+Cajero = Annotated[dict[str, Any], Depends(require_permission("puede_crear_ventas"))]
+Comprador = Annotated[dict[str, Any], Depends(require_permission("puede_crear_compras"))]

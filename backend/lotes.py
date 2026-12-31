@@ -10,9 +10,11 @@ from .fechas import get_cdmx_now_naive
 # transacción, incluso si se pierde la respuesta de la caja o se reinicia.
 RESERVAS_SQL = """
     SELECT d.id_producto,SUM(CONVERT(bigint,d.cantidad)) reservado
-    FROM dbo.orden_cobro o
+    FROM (
+        SELECT detalle FROM dbo.orden_cobro WHERE estado='PENDIENTE'
+        UNION ALL SELECT detalle FROM dbo.apartado WHERE estado='ACTIVO'
+    ) o
     CROSS APPLY OPENJSON(o.detalle) WITH (id_producto int, cantidad int) d
-    WHERE o.estado='PENDIENTE'
     GROUP BY d.id_producto
 """
 
@@ -34,7 +36,7 @@ def disponible(cur, producto, stock):
 
 def proteger_reserva(cur, producto, restante):
     if restante < reservado(cur, producto):
-        raise HTTPException(409, "Hay unidades reservadas para cobros pendientes. Revisa Ventas antes de continuar.")
+        raise HTTPException(409, "Hay unidades reservadas para cobros pendientes o apartados. Revisa Ventas antes de continuar.")
 
 
 def _mover(cur, lote, empleado, cantidad, tipo, referencia, venta=None):

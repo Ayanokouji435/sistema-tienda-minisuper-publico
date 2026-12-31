@@ -1,9 +1,9 @@
-# Avisos de software de terceros — Sistema Tienda MiniSuper v1.0.4
+# Avisos de software de terceros — Sistema Tienda MiniSuper v1.0.5
 
-- **Producto:** Sistema Tienda MiniSuper v1.0.4.
-- **Fecha del inventario:** 2026-11-23.
+- **Producto:** Sistema Tienda MiniSuper v1.0.5.
+- **Fecha del inventario:** 2026-12-29.
 - **Ámbito:** bundle web (frontend, contenido servido desde `frontend/dist/`) y bundle de escritorio, en lo que respecta a las dependencias declaradas en el bloqueo de dependencias del frontend.
-- **Fuente del inventario:** `frontend/package-lock.json`. Los recuentos, identificadores SPDX y paquetes citados se obtuvieron de dicho archivo, que no ha sido regenerado ni modificado para elaborar este documento.
+- **Fuente del inventario:** `frontend/package-lock.json`. Los recuentos, identificadores SPDX y paquetes citados se obtuvieron de dicho archivo.
 
 El presente aviso acompaña al producto para dar cumplimiento a las obligaciones de atribución de las licencias de software de terceros.
 
@@ -14,7 +14,7 @@ Los siguientes elementos son creaciones originales del negocio **Mini Super Doñ
 | Elemento | Ubicación | Descripción | Régimen de derechos |
 | --- | --- | --- | --- |
 | Icono de escritorio | `desktop/tienda.ico` | Identificador neutro del programa para Windows. | Todos los derechos reservados. |
-| Lógica de la tienda e interfaz clásica | `backend/`, `desktop/qt/` | Código propio del titular, sin licencia de terceros asociada. | Todos los derechos reservados. |
+| Lógica de la tienda y adaptador de impresión | `backend/`, `desktop/qt/` | Código propio del titular. Las dependencias conservan sus respectivas licencias. | Todos los derechos reservados. |
 
 **No se concede licencia de reproducción, distribución, modificación ni uso sobre los logotipos `2.png`, `icono.svg` y `favicon.svg`.** Estos archivos de versiones anteriores ya no forman parte de la distribución. Cada tienda puede elegir sus propios logotipos. El código propio de la tienda no está sujeto a obligaciones de atribución de terceros.
 
@@ -24,20 +24,18 @@ Recuento de entradas de `frontend/package-lock.json` según el campo `license`:
 
 | Licencia (identificador SPDX) | Entradas |
 | --- | ---: |
-| MIT | 276 |
-| ISC | 20 |
+| MIT | 191 |
+| ISC | 17 |
 | MPL-2.0 | 12 |
-| Apache-2.0 | 9 |
-| BSD-3-Clause | 4 |
-| BSD-2-Clause | 2 |
-| MIT-0 | 1 |
+| Apache-2.0 | 3 |
+| BSD-3-Clause | 3 |
 | 0BSD | 1 |
 | CC-BY-4.0 | 1 |
 | BlueOak-1.0.0 | 1 |
 | MIT AND ISC | 1 |
-| **Total con licencia declarada** | **328** |
+| **Total con licencia declarada** | **230** |
 
-- **Raíz del lockfile (`packages[""]`):** sin licencia declarada; se trata del paquete propio del proyecto, no de una dependencia de terceros (véase el apartado 1).
+- **Raíz del lockfile (`packages[""]`):** con el identificador `UNLICENSED` para el paquete propio del proyecto, no de una dependencia de terceros (véase el apartado 1).
 - **GPL / AGPL / LGPL (cualquier versión):** 0 entradas en el lockfile. La situación de PyQt5 se documenta por separado en el apartado 4.
 
 ## 3. Avisos por licencia, atribución y URLs oficiales
@@ -57,40 +55,53 @@ Los textos íntegros de cada licencia se encuentran en `frontend/node_modules/<p
 - **URL oficial de la licencia:** <https://creativecommons.org/licenses/by/4.0/>
 - **Proyecto:** <https://github.com/browserslist/caniuse-lite>
 
-### MIT (276 entradas)
+### MIT (191 entradas)
 
 Licencia permisiva; requiere conservar el aviso de copyright y el texto de la licencia. Atribuciones relevantes:
 
 - **react** y **react-dom** — © Meta Platforms, Inc. y afiliados. <https://github.com/facebook/react> · <https://react.dev/>
 - **recharts** — © Recharts contributors. <https://github.com/recharts/recharts>
-- **axios** — © Natalio Pessano. <https://github.com/axios/axios>
+- **axios** — © 2014-present Matt Zabriskie & Collaborators. <https://github.com/axios/axios>
+- **react-router** y **react-router-dom** — © React Training LLC 2015-2019, Remix Software Inc. 2020-2021, Shopify Inc. 2022-2023. <https://github.com/remix-run/react-router>
+- **cookie** — © 2012-2014 Roman Shtylman, © 2015 Douglas Christopher Wilson. <https://github.com/jshttp/cookie>
+- **set-cookie-parser** — © 2015 Nathan Friedly. <https://github.com/nfriedly/set-cookie-parser>
 - El resto de paquetes MIT conservan su aviso en `frontend/node_modules/<paquete>/LICENSE`.
 - **URL oficial de la licencia:** <https://opensource.org/license/mit>
 
-### Apache-2.0 (9 entradas)
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-- **@playwright/test** — © Microsoft Corporation. <https://github.com/microsoft/playwright>
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Apache-2.0 (3 entradas)
+
+- Paquetes: `baseline-browser-mapping`, `detect-libc` y `typescript`.
 - **URL oficial de la licencia:** <https://www.apache.org/licenses/LICENSE-2.0/>
 
-### ISC (20 entradas)
+### ISC (17 entradas)
 
-- Paquetes representativos: `d3-array`, `d3-color`, `d3-format`, `d3-interpolate`, `d3-path`, `d3-scale`, `d3-shape`, `d3-time`, `d3-time-format`, `d3-timer`, `electron-to-chromium` y copias anidadas de `lru-cache`, entre otros. Cada paquete conserva su propio aviso de copyright.
+- Paquetes representativos: `d3-array`, `d3-color`, `d3-format`, `d3-interpolate`, `d3-path`, `d3-scale`, `d3-shape`, `d3-time`, `d3-time-format`, `d3-timer`, `electron-to-chromium` y `lru-cache`, entre otros. Cada paquete conserva su propio aviso de copyright.
 - **URL oficial de la licencia:** <https://opensource.org/license/isc>
 
-### BSD-3-Clause (4 entradas)
+### BSD-3-Clause (3 entradas)
 
-- Paquetes: `d3-ease`, `react-transition-group`, `source-map-js`, `tough-cookie`.
+- Paquetes: `d3-ease`, `react-transition-group`, `source-map-js`.
 - **URL oficial de la licencia:** <https://opensource.org/license/bsd-3-clause>
-
-### BSD-2-Clause (2 entradas)
-
-- Paquetes: `entities`, `webidl-conversions`.
-- **URL oficial de la licencia:** <https://opensource.org/license/bsd-2-clause>
-
-### MIT-0 (1 entrada)
-
-- Paquete: `@csstools/color-helpers`. Licencia MIT sin obligación de atribución, aunque se conserva el aviso original.
-- **URL oficial de la licencia:** <https://opensource.org/license/mit-0>
 
 ### 0BSD (1 entrada)
 
@@ -174,7 +185,6 @@ Agreement.
 ## 5. Deuda documentada
 
 - **Recharts 2.x:** versión *deprecated* (licencia MIT; **no bloquea** la distribución). Migrar a la versión 3 en un *sprint* dedicado, con prueba de **regresión visual** de las gráficas antes de aceptar el cambio.
-- **whatwg-encoding:** dependencia transitiva marcada como *deprecated*. Mantener bajo seguimiento y actualizar cuando la cadena de dependencias ofrezca una alternativa soportada, evitando cambios directos en el lockfile fuera de un ciclo de actualización controlado.
 
 ## 6. Mantenimiento
 

@@ -23,7 +23,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import ajustes, cobros, db, pasarelas, point
+from .. import ajustes, cobros, db, pasarelas, point, respaldos
 from ..auth import Administrador
 from ..branding import (
     MAX_LOGO_BYTES,
@@ -53,7 +53,12 @@ def estado_actualizacion(request: Request, user: Administrador) -> dict[str, str
 @router.post("/actualizaciones/instalar")
 def instalar_actualizacion(request: Request, user: Administrador, version: str) -> dict[str, bool]:
     gestor = getattr(request.app.state, "actualizador", None)
-    if not gestor or not gestor.solicitar(version):
+    try:
+        lista = gestor and gestor.solicitar(version, respaldos.antes_de_actualizar)
+    except (RuntimeError, OSError) as exc:
+        logger.exception("Falló la preparación de la actualización")
+        raise HTTPException(500, "No se pudo preparar la actualización. Revisa los respaldos y el espacio disponible.") from exc
+    if not lista:
         raise HTTPException(status_code=409, detail="La actualización ya no está disponible.")
     return {"ok": True}
 
@@ -81,11 +86,16 @@ def guardar_identidad(
     secundario: Annotated[UploadFile | None, File()] = None,
     quitar_principal: Annotated[bool, Form()] = False,
     quitar_secundario: Annotated[bool, Form()] = False,
+    pie_ticket: Annotated[str | None, Form(max_length=120)] = None,
+    pie_reporte: Annotated[str | None, Form(max_length=60)] = None,
 ) -> dict[str, str | bool]:
     try:
         cambios: dict[str, str | bytes | None] = dict(textos_marca(nombre, subtitulo))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    for campo, valor in (("pie_ticket", pie_ticket), ("pie_reporte", pie_reporte)):
+        if valor is not None:
+            cambios[campo] = " ".join(valor.split())
     for tipo, archivo, quitar in (
         ("principal", principal, quitar_principal),
         ("secundario", secundario, quitar_secundario),

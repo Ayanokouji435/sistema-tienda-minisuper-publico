@@ -20,7 +20,10 @@ from backend import sql_comun
 
 MP = "MERCADO_PAGO"
 CLIP = "CLIP"
-HOSTS = {MP: "api.mercadopago.com", CLIP: "api.payclip.com"}
+HOSTS = {
+    MP: "api.mercadopago.com", CLIP: "api.payclip.com", "ALISTAE": "api.alistae.com",
+    "PRUEBAS": "apisandbox.facturama.mx", "PRODUCCION": "api.facturama.mx",
+}
 TIPOS = {
     "TARJETA": {"credit_card", "debit_card", "prepaid_card"},
     "TRANSFERENCIA": {"bank_transfer"},
@@ -61,6 +64,10 @@ def guardar_acceso(cur, proveedor, clave, secreto=""):
         raise HTTPException(422, "Usa las credenciales de producción para la caja.")
     cabecera = ("Basic " + base64.b64encode(f"{clave}:{secreto}".encode()).decode()
                 if proveedor == CLIP else "Bearer " + clave)
+    guardar_secreto(cur, proveedor, cabecera)
+
+
+def guardar_secreto(cur, proveedor, cabecera):
     valor = _cifrado(crear=True).encrypt(f"{proveedor}|{cabecera}".encode()).decode()
     guardar_ajuste(cur, "cobros.acceso." + proveedor, valor)
 
@@ -85,9 +92,11 @@ class SolicitudRechazada(HTTPException):
 
 def _api(proveedor, autorizacion, ruta, datos=None, *, operacion=None):
     # Destinos fijos, verificación TLS del sistema y sin redirecciones ni reenvíos de POST.
-    conexion = HTTPSConnection(HOSTS[proveedor], timeout=8)
+    conexion = HTTPSConnection(HOSTS[proveedor], timeout=8 if proveedor in (MP, CLIP) else 60)
     try:
-        cabeceras = {"Authorization": autorizacion, "Content-Type": "application/json", "Accept": "application/json"}
+        cabeceras = {"Content-Type": "application/json", "Accept": "application/json"}
+        if autorizacion:
+            cabeceras["Authorization"] = autorizacion
         if operacion:
             cabeceras["X-Idempotency-Key" if proveedor == MP else "Idempotency-Key"] = str(operacion)
         conexion.request(
@@ -96,6 +105,8 @@ def _api(proveedor, autorizacion, ruta, datos=None, *, operacion=None):
             headers=cabeceras,
         )
         respuesta = conexion.getresponse()
+        if proveedor in ("PRUEBAS", "PRODUCCION") and respuesta.status in (400, 401, 403, 422):
+            raise SolicitudRechazada(422, "Facturama rechazó la solicitud. Revisa los datos fiscales y la cuenta.")
         if operacion and respuesta.status in (401, 403):
             raise SolicitudRechazada(502, "El proveedor denegó el acceso. Verifica las credenciales y permisos.")
         if operacion and ruta == "/v1/orders" and respuesta.status in (400, 422):
@@ -113,7 +124,8 @@ def _api(proveedor, autorizacion, ruta, datos=None, *, operacion=None):
             raise HTTPException(502, "El proveedor rechazó la solicitud. Revisa el importe y los métodos habilitados.")
         if respuesta.status not in (200, 201):
             raise HTTPException(502, "El proveedor no confirmó la consulta. Intenta más tarde.")
-        return json.loads(respuesta.read(2_000_000), parse_float=Decimal)
+        limite = 3_000_000 if ruta.startswith("/cfdi/xml/") else 2_000_000
+        return json.loads(respuesta.read(limite), parse_float=Decimal)
     except (OSError, ErrorHTTP, ValueError, RecursionError):
         raise HTTPException(502, "No se pudo consultar al proveedor. Comprueba la conexión.") from None
     finally:

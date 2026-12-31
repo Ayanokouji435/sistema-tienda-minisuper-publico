@@ -1,3 +1,5 @@
+import { PERMISOS } from '../auth/permisos'
+import { errorClaveNueva } from '../auth/validarClave'
 import { Opciones } from '../components/ui/Opciones'
 import { Modal } from '../components/ui/Modal'
 import { formatFechaMX, haceDias, hoy } from '../utils/fechas'
@@ -22,7 +24,7 @@ import {
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { CellValue, TableData } from '../types'
-import { descargarCsv } from '../utils/csv'
+import { descargarCsv, ENCABEZADOS_COMUNES, FECHAS_CATALOGO } from '../utils/csv'
 
 const ENTIDADES = [
   { valor: 'productos', texto: 'Productos' },
@@ -61,19 +63,7 @@ const PERMISO_ESCRITURA: Record<string, string | null> = {
   empleados: 'puede_gestionar_empleados',
 }
 
-const PERMISOS: { nombre: string; etiqueta: string }[] = [
-  { nombre: 'puede_ver_productos', etiqueta: 'Ver productos' },
-  { nombre: 'puede_ver_stock', etiqueta: 'Ver stock' },
-  { nombre: 'puede_ver_ventas', etiqueta: 'Ver ventas' },
-  { nombre: 'puede_crear_ventas', etiqueta: 'Crear ventas' },
-  { nombre: 'puede_crear_compras', etiqueta: 'Crear compras' },
-  { nombre: 'puede_editar_inventario', etiqueta: 'Editar inventario' },
-  { nombre: 'puede_gestionar_promociones', etiqueta: 'Gestionar promociones' },
-  { nombre: 'puede_gestionar_empleados', etiqueta: 'Gestionar empleados' },
-  { nombre: 'puede_gestionar_categorias', etiqueta: 'Gestionar categorías' },
-  { nombre: 'puede_ajustar_inventario', etiqueta: 'Ajustar inventario' },
-  { nombre: 'puede_exportar_reportes', etiqueta: 'Exportar reportes' },
-]
+
 
 // Las columnas que empiezan por "_" se ocultan. Estas otras columnas
 // solo alimentan el formulario.
@@ -92,50 +82,21 @@ const COLUMNAS_OCULTAS: Record<string, string[]> = {
 }
 
 const ETIQUETAS: Record<string, string> = {
+  ...ENCABEZADOS_COMUNES,
   folio: 'Folio',
-  id: 'ID',
   id_producto: 'ID producto',
-  nombre: 'Nombre',
-  categoria: 'Categoría',
   unidad_medida: 'Unidad de medida',
-  codigo_barras: 'Código de barras',
-  marca: 'Marca',
-  precio_compra: 'Precio compra',
-  precio_venta: 'Precio venta',
-  stock: 'Stock',
   stock_minimo: 'Stock mínimo',
   stock_maximo: 'Stock máximo',
-  activo: 'Activo',
-  activa: 'Activa',
-  telefono: 'Teléfono',
-  creado_en: 'Creado',
-  actualizado_en: 'Actualizado',
-  estatus: 'Estatus',
-  tipo: 'Tipo',
   valor: 'Valor',
-  fecha_inicio: 'Fecha inicio',
-  fecha_fin: 'Fecha fin',
   fecha_caducidad: 'Caducidad',
   ubicacion: 'Ubicación',
   contenido_neto: 'Contenido neto',
   costo_promedio: 'Costo promedio',
   id_proveedor_principal: 'Proveedor principal',
-  usuario: 'Usuario',
-  rol: 'Rol',
   N: 'N',
-  fecha: 'Fecha',
-  hora: 'Hora',
-  total: 'Total',
-  metodo_pago: 'Método de pago',
   pago_recibido: 'Pago recibido',
-  cambio: 'Cambio',
-  empleado: 'Empleado',
 }
-
-const COLUMNAS_FECHA = new Set([
-  'creado_en', 'actualizado_en', 'fecha_inicio', 'fecha_fin',
-  'fecha_caducidad', 'fecha',
-])
 
 type ModoModal =
   | { tipo: 'crear'; clave: string }
@@ -160,7 +121,7 @@ function formatearCelda(columna: string, valor: CellValue): CellValue {
   if ((columna === 'activo' || columna === 'activa') && booleano) {
     return esVerdadero(valor) ? 'Activo' : 'Desactivado'
   }
-  if (typeof valor !== 'string' || !COLUMNAS_FECHA.has(columna)) return valor
+  if (typeof valor !== 'string' || !FECHAS_CATALOGO.has(columna)) return valor
   return formatFechaMX(valor)
 }
 
@@ -219,12 +180,12 @@ function camposParaEntidad(
         },
         { nombre: 'precio_compra', etiqueta: 'Precio de compra', tipo: 'numero', paso: '0.01', placeholder: '0.00' },
         { nombre: 'precio_venta', etiqueta: 'Precio de venta', tipo: 'numero', paso: '0.01', placeholder: '0.00' },
-        { nombre: 'stock', etiqueta: 'Stock', tipo: 'numero', paso: '1', placeholder: '0' },
+        { nombre: 'stock', etiqueta: 'Stock', readOnly: !esCrear, tipo: 'numero', paso: '1', placeholder: '0' },
         { nombre: 'stock_minimo', etiqueta: 'Stock mínimo', tipo: 'numero', paso: '1', placeholder: '0' },
         { nombre: 'stock_maximo', etiqueta: 'Stock máximo', tipo: 'numero', paso: '1', placeholder: '0' },
         { nombre: 'ubicacion', etiqueta: 'Ubicación', tipo: 'texto' },
         { nombre: 'contenido_neto', etiqueta: 'Contenido neto', tipo: 'texto' },
-        { nombre: 'costo_promedio', etiqueta: 'Costo promedio', tipo: 'numero', paso: '0.01', placeholder: '0.00' },
+        { nombre: 'costo_promedio', etiqueta: 'Costo promedio', tipo: 'numero', paso: 'any', placeholder: '0.00' },
         { nombre: 'fecha_caducidad', etiqueta: 'Caducidad', tipo: 'fecha' },
         { nombre: 'id_proveedor_principal', etiqueta: 'Proveedor principal', tipo: 'select', opciones: opcionesProveedor },
         { nombre: 'activo', etiqueta: 'Activo', tipo: 'checkbox' },
@@ -439,15 +400,7 @@ export function CatalogosPage() {
     if (!entidadValida(tab) || !puedeEntidad(tab) || tab === entidad) return
     setEntidad(tab)
     setInactivos(false)
-    setSeleccion(null)
-    setBusquedaNombre('')
-    setMensaje('')
-    setError('')
-    setModal(null)
-    setConfirmarId(null)
-    setConfirmarReactivarId(null)
-    setHistorialCliente(null)
-    setPicker(null)
+    limpiarEstados()
   }, [searchParams, entidad])
 
   const { data, loading, error: errorApi, reload } = useApi<TableData>(
@@ -587,7 +540,7 @@ export function CatalogosPage() {
     [data, busquedaNombre, entidad],
   )
 
-  const limpiarEstados = () => {
+  function limpiarEstados() {
     setSeleccion(null)
     setBusquedaNombre('')
     setMensaje('')
@@ -698,20 +651,8 @@ export function CatalogosPage() {
     if (entidad === 'empleados') {
       const pwd = String(valores.password ?? '')
       const usuario = String(valores.usuario ?? '').trim()
-      if (pwd) {
-        if (pwd.length < 8) {
-          setError('La contraseña debe tener al menos 8 caracteres.')
-          return
-        }
-        if (!/[A-Za-z]/.test(pwd) || !/\d/.test(pwd)) {
-          setError('La contraseña debe combinar letras y números.')
-          return
-        }
-        if (usuario && pwd.trim().toLowerCase() === usuario.toLowerCase()) {
-          setError('La contraseña no puede ser igual al usuario.')
-          return
-        }
-      }
+      const errorClave = pwd && errorClaveNueva(pwd, usuario)
+      if (errorClave) throw new Error(errorClave)
     }
     if (modal.tipo === 'crear') {
       await client.post(`/api/catalogos/${entidad}`, valores)

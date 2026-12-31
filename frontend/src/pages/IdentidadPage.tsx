@@ -1,3 +1,4 @@
+import { Impresora } from '../components/Impresora'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Save } from 'lucide-react'
 import { errorMessage } from '../api/client'
@@ -87,6 +88,8 @@ export function IdentidadPage() {
     const formulario = new FormData()
     formulario.set('nombre', nombre.trim())
     formulario.set('subtitulo', subtitulo.trim())
+    const textos = new FormData(event.currentTarget)
+    for (const campo of ['pie_ticket', 'pie_reporte']) formulario.set(campo, String(textos.get(campo) ?? '').trim() || ' ')
     for (const [tipo, cambio] of [['principal', principal], ['secundario', secundario]] as const) {
       if (cambio instanceof File) {
         if (cambio.size > 2 * 1024 * 1024) {
@@ -112,6 +115,7 @@ export function IdentidadPage() {
   }
 
   return (
+    <div className="max-w-4xl space-y-4">
     <form className="card max-w-4xl space-y-5 p-5 sm:p-7" onSubmit={enviar}>
       <p className="text-sm text-slate-600 dark:text-slate-300">Personaliza el nombre y los logos que se muestran en la aplicación y en los documentos de la tienda.</p>
       <fieldset disabled={guardando} className="space-y-5">
@@ -130,6 +134,14 @@ export function IdentidadPage() {
           <CampoLogo nombre="principal" descripcion="Menú, panel y tickets." actual={marca.logo_principal} heredado="" personalizado={marca.principal_personalizado} cambio={principal} elegir={setPrincipal} />
           <CampoLogo nombre="secundario" descripcion="Acceso, PDF y Excel. Si lo dejas vacío se usará el principal." actual={marca.secundario_personalizado ? marca.logo_secundario : ''} heredado="" personalizado={marca.secundario_personalizado} cambio={secundario} elegir={setSecundario} />
         </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="text-sm font-semibold">Mensaje al final del ticket
+            <input key={marca.pie_ticket} className="input" name="pie_ticket" defaultValue={marca.pie_ticket} maxLength={120} />
+          </label>
+          <label className="text-sm font-semibold">Pie de reportes PDF y hojas impresas de Excel
+            <input key={marca.pie_reporte} className="input" name="pie_reporte" defaultValue={marca.pie_reporte} maxLength={60} />
+          </label>
+        </div>
         <button className="btn btn-primary" type="submit">
           <Save className="h-4 w-4" aria-hidden="true" />
           {guardando ? 'Guardando…' : 'Guardar cambios'}
@@ -138,5 +150,7 @@ export function IdentidadPage() {
       {error && <p role="alert" className="text-sm font-medium text-red-700 dark:text-red-300">{error}</p>}
       <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-300">{mensaje}</p>
     </form>
+    <Impresora />
+    </div>
   )
 }

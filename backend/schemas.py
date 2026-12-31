@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import math
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -52,18 +52,12 @@ class IdRequest(BaseModel):
 
 
 class CorteCreateRequest(BaseModel):
-    total_fisico: float
+    total_fisico: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
     nota: str | None = Field(default=None, max_length=500)
 
     @field_validator("total_fisico", mode="before")
     @classmethod
-    def _importe_valido(cls, value: Any) -> float:
+    def _importe_valido(cls, value: Any) -> Any:
         if value is None or isinstance(value, bool):
             raise ValueError("El total físico debe ser un número mayor o igual a 0.")
-        try:
-            numero = float(value)
-        except (TypeError, ValueError):
-            raise ValueError("El total físico debe ser un número mayor o igual a 0.")
-        if not math.isfinite(numero) or numero < 0:
-            raise ValueError("El total físico debe ser un número finito mayor o igual a 0.")
-        return numero
+        return value

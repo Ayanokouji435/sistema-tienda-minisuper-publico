@@ -24,6 +24,7 @@ Instala Python, Node.js e Inno Setup 6 y prepara el entorno de compilación:
 
 ```powershell
 python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install "pip>=26.2"
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt pyinstaller
 ```
 
@@ -214,7 +215,7 @@ equivocada.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 ```
 
@@ -222,7 +223,7 @@ python -m venv .venv
 
 ```powershell
 cd frontend
-npm install
+npm ci
 npm run build
 cd ..
 ```
@@ -360,9 +361,10 @@ docker compose down -v
 4. Ejecuta:
 
    ```powershell
+   .\.venv\Scripts\python.exe -m pip install "pip>=26.2"
    .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
    cd frontend
-   npm install
+   npm ci
    npm run build
    cd ..
    .\.venv\Scripts\python.exe scripts\migrar.py --db Gestion_completa_2 --allow-prod --confirmar Gestion_completa_2
@@ -380,7 +382,7 @@ Abre **Terminal → Run Task** y elige una tarea:
 | `02 Crear esquema` | Crea la base y tablas (solo esquema) |
 | `03 Instalar dependencias Python` | Crea `.venv` e instala requisitos |
 | `04 Aplicar migraciones` | Aplica `0001`–`0020` |
-| `05 Instalar dependencias Frontend` | `npm install` |
+| `05 Instalar dependencias Frontend` | `npm ci` |
 | `06 Crear primer DUENO` | Pide usuario y contraseña |
 | `07 Compilar interfaz` | `npm run build` |
 | `08 Abrir aplicación` | Abre la ventana nativa fullscreen |

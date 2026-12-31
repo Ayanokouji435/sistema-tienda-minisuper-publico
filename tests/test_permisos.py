@@ -18,6 +18,7 @@ with patch.dict(os.environ, {"JWT_SECRET": uuid4().hex}):
     from backend.app import app
     from backend.routers import (
         catalogos_router, exportes_router, historial_router, operaciones_router, respaldos_router,
+        ventas_write_router,
     )
     from backend.routers.filtros import rango_fechas
 
@@ -157,6 +158,22 @@ class PermisosTest(unittest.TestCase):
                     tabla = catalogos_router.listar("productos", perfil(rol))
                     self.assertEqual(tabla["columns"], esperadas)
                     self.assertEqual(len(tabla["rows"][0]), len(esperadas))
+
+    def test_existencias_del_carrito_no_habilitan_costos_ni_stock_del_catalogo(self):
+        columnas = ["nombre", "_PRECIO_COMPRA", "costo_promedio", "stock", "stock_minimo", "stock_maximo"]
+        filas = [("Pan", 5, 6, 20, 2, 40)]
+        usuario = perfil("CAJERO", puede_ver_stock=False)
+        with (
+            patch.object(catalogos_router.db, "fetchall", return_value=(columnas, filas)),
+            patch.object(operaciones_router.inventario, "productos", return_value=(columnas, filas)),
+        ):
+            catalogo = catalogos_router.listar("productos", usuario)
+            inventario = operaciones_router.productos_inventario(usuario)
+            carrito = ventas_write_router.productos_para_carrito(usuario)
+        self.assertEqual(catalogo, {"columns": ["nombre"], "rows": [["Pan"]], "total": 1})
+        self.assertEqual(inventario, catalogo)
+        self.assertEqual(carrito["columns"], ["nombre", "stock", "stock_minimo", "stock_maximo"])
+        self.assertEqual(carrito["rows"], [["Pan", 20, 2, 40]])
 
     def test_exportaciones_respetan_permisos_de_cada_vista(self):
         with patch.object(operaciones_router.db, "fetchall") as consulta:

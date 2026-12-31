@@ -31,8 +31,10 @@ interface DashboardData {
   avisos?: { vencidos: number; proximos: number; cobros: number; turnos: number; sucursales: number }
   acceso_financiero?: boolean
   total_hoy?: number
-  comparativa_pct?: number
+  comparativa_pct?: number | null
+  fecha_operativa?: string
   ventas_hoy?: number
+  ticket_promedio?: number
   stock_bajo?: number
   agotados?: number
   ult_cols?: string[]
@@ -64,16 +66,15 @@ export function DashboardPage() {
   const ahora = new Date()
   const hora = ahora.getHours()
   const saludo = hora < 12 ? 'Buenos días' : hora < 19 ? 'Buenas tardes' : 'Buenas noches'
-  const fecha = ahora.toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric' })
-  // Los KPIs de ventas abren el día actual (fecha local, yyyy-MM-dd).
-  const hoyISO = `${ahora.getFullYear()}-${String(ahora.getMonth() + 1).padStart(2, '0')}-${String(ahora.getDate()).padStart(2, '0')}`
+  const fecha = ahora.toLocaleDateString('es-MX', { timeZone: 'America/Mexico_City', day: 'numeric', month: 'long', year: 'numeric' })
+  const hoyISO = data.fecha_operativa
   const esDueno = String(user?.rol ?? '').toUpperCase() === 'DUENO'
   const puedeVerVentas = esDueno || Boolean(user?.puede_ver_ventas)
   const accesoFinanciero = data.acceso_financiero ?? esDueno
   const totalHoy = Number(data.total_hoy) || 0
   const ventasHoy = Number(data.ventas_hoy) || 0
-  const comparativa = Number(data.comparativa_pct) || 0
-  const ticketPromedio = ventasHoy ? totalHoy / ventasHoy : 0
+  const comparativa = data.comparativa_pct
+  const ticketPromedio = data.ticket_promedio ?? 0
 
   const semana = (data.chart_week ?? []).map((fila) => ({ dia: String(fila[0]), ventas: Number(fila[1]) || 0 }))
   const pagos = (data.pay_rows ?? []).map((fila) => ({ metodo: String(fila[0]), total: Number(fila[1]) || 0 }))
@@ -132,11 +133,11 @@ export function DashboardPage() {
           </div>
           {accesoFinanciero && (
             <div className="min-w-[200px] rounded-2xl border border-white/15 bg-white/10 p-5 backdrop-blur-md">
-              <p className="text-xs font-semibold uppercase tracking-wider text-white/60">Ventas de hoy</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-white/60">Ventas netas de hoy</p>
               <p className="mt-2 text-3xl font-bold tabular-nums">{dinero(totalHoy)}</p>
               <p className="mt-2 text-xs text-white/70">
-                {comparativa >= 0 ? '↑' : '↓'}{' '}
-                {comparativa >= 0 ? '+' : ''}{comparativa.toFixed(2)}% vs. ayer
+                {comparativa == null ? 'Sin base de comparación ayer'
+                  : `${comparativa > 0 ? '+' : ''}${comparativa.toFixed(2)}% vs. ayer`}
               </p>
             </div>
           )}
@@ -211,9 +212,22 @@ export function DashboardPage() {
           </div>
         </SectionCard>
 
-        <SectionCard titulo="Métodos de pago" subtitulo="Distribución del período">
+        <SectionCard titulo="Cobros netos de hoy" subtitulo="Por método de pago, después de devoluciones y sin crédito">
           <div className="h-72 p-4">
-            <ResponsiveContainer width="100%" height="100%">
+            {pagos.every(p => p.total === 0) ? (
+              <p className="py-16 text-center text-sm">Sin cobros netos hoy</p>
+            ) : pagos.some(p => p.total < 0) ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={pagos} layout="vertical">
+                  <XAxis type="number" />
+                  <YAxis type="category" dataKey="metodo" width={128} />
+                  <Tooltip formatter={(valor: number) => dinero(valor)} />
+                  <Bar dataKey="total" name="Cobro neto" maxBarSize={28}>
+                    {pagos.map(p => <Cell key={p.metodo} fill={p.total < 0 ? '#e11d48' : '#10b981'} />)}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            ) : <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie data={pagos} dataKey="total" nameKey="metodo" innerRadius={58} outerRadius={90} paddingAngle={3} stroke="none">
                   {pagos.map((entrada, index) => (
@@ -224,7 +238,7 @@ export function DashboardPage() {
                 <Tooltip formatter={(valor: number) => dinero(valor)} contentStyle={{ borderRadius: 12, border: '1px solid #e8ecf3' }} />
                 <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
               </PieChart>
-            </ResponsiveContainer>
+            </ResponsiveContainer>}
           </div>
         </SectionCard>
       </div>
@@ -255,7 +269,7 @@ export function DashboardPage() {
           </div>
         </SectionCard>
 
-        <SectionCard titulo="Últimas ventas" subtitulo="Movimientos más recientes">
+        <SectionCard titulo="Últimas ventas" subtitulo="Importes originales antes de devoluciones">
           <DataTable data={ultimas} pageSize={5} emptyMessage="Aún no hay ventas registradas." />
         </SectionCard>
       </div>

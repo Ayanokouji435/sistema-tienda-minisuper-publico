@@ -1,4 +1,4 @@
-"""Configuración y selección de la impresora para ambas interfaces."""
+"""Configuración y acceso exclusivo a la impresora de tickets."""
 
 import logging
 import os
@@ -62,7 +62,7 @@ def impresoras_disponibles() -> tuple[list[str], str]:
 
 
 def elegir_impresora(nombres: list[str], predeterminada: str) -> str | None:
-    """Aplica la precedencia del TicketDialog: entorno -> config -> default -> hints -> primera."""
+    """Prioridad: entorno, configuración, predeterminada, térmica y primera disponible."""
     if not nombres:
         return None
 
@@ -87,6 +87,14 @@ def elegir_impresora(nombres: list[str], predeterminada: str) -> str | None:
 
 
 _lock_impresion = threading.Lock()
+
+
+def imprimir_ticket(id_venta: int, cajero: str, impresora: str) -> bool:
+    """Envía el ticket a la impresora seleccionada dentro de la sesión activa."""
+    from backend.tickets import build_sale_ticket_html
+    from desktop.qt.impresion import TicketTermico
+
+    return TicketTermico(build_sale_ticket_html(id_venta, cajero)).imprimir(impresora)
 
 
 @contextmanager

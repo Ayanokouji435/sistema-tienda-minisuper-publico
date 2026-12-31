@@ -2,7 +2,7 @@
 
 Reglas:
 - Solo bases cuyo nombre termina en ``_test``, salvo ``--allow-prod``.
-- Cada migracion corre en una transaccion; si falla, no se registra.
+- El lote de migraciones pendientes se confirma en una sola transacción.
 - ``--down VERSION`` ejecuta el ``.down.sql`` y elimina el registro.
 """
 
@@ -143,22 +143,26 @@ def aplicar(db: str, *, down_version: str | None = None, dry_run: bool = False) 
         if not pendientes:
             print("Base al dia.")
             return 0
-        for version, nombre, up, _ in pendientes:
-            if dry_run:
-                print(f"[dry-run] up {version}_{nombre}")
-                continue
-            try:
+        # Una actualización completa debe poder reintentarse desde la versión anterior.
+        try:
+            for version, nombre, up, _ in pendientes:
+                if dry_run:
+                    print(f"[dry-run] up {version}_{nombre}")
+                    continue
                 for lote in lotes(up.read_text(encoding="utf-8")):
                     ejecutar_lote(cur, lote)
                 cur.execute(
                     "INSERT INTO dbo.schema_migrations (version, nombre) VALUES (?, ?);",
                     (version, nombre),
                 )
+            if not dry_run:
                 cn.commit()
-            except Exception:
-                cn.rollback()
-                raise
-            print(f"UP {version}_{nombre}")
+        except Exception:
+            cn.rollback()
+            raise
+        if not dry_run:
+            for version, nombre, _, _ in pendientes:
+                print(f"UP {version}_{nombre}")
         return 0
     finally:
         cn.close()

@@ -6,7 +6,7 @@ Formato: `NNNN_nombre.up.sql` y `NNNN_nombre.down.sql`.
 - Solo corre contra bases `*_test` por defecto.
 - Produccion exige `--allow-prod --confirmar <nombre_bd>`.
 - `--dry-run` lista sin aplicar; `--down NNNN` revierte una version.
-- Cada archivo se ejecuta en una transaccion; no uses `GO` dentro de bloques que deban ser atomicos.
+- Las migraciones pendientes se confirman juntas. Si falla una, el sistema revierte el lote para volver a intentarlo. `GO` separa los lotes SQL de cada archivo.
 
 Ejemplo:
 
@@ -27,3 +27,15 @@ totales y el kardex una sola vez. No recalcula operaciones históricas. En tiend
 
 La reversión retira el procedimiento nuevo y los dos triggers de alta.
 Conserva las columnas de factura y unidad para no borrar datos registrados.
+
+### 0030_costos
+
+Conserva doce decimales del costo promedio y del costo registrado al vender.
+El trigger de compras de MiniSuper usa el subtotal pagado. Si la instalación
+tiene un trigger propio, comprueba su cálculo del costo promedio al actualizar.
+Los costos históricos se conservan con la precisión que tenían al registrarse.
+
+Para cada periodo, el costo se acumula en orden de producto y se redondea el
+acumulado a centavos. Cada producto recibe la diferencia entre dos acumulados.
+Así se conserva el mismo total al agrupar por categoría o proveedor.
+La reversión reduce de nuevo la precisión de ambos campos y puede perder decimales.

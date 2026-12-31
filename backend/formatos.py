@@ -74,43 +74,9 @@ PRETTY_HEADERS = {
     "total_fisico": "Total físico",
     "folio": "N°",
     "_id_venta_real": "Folio de venta",
+    "reembolsado": "Reembolsado acumulado",
     "_id_compra_real": "Folio de compra",
 }
-
-_DISPLAY_VALUE_TRANSLATIONS = {
-    "piece": "Pieza",
-    "pieza": "Pieza",
-    "bulk": "Granel",
-    "granel": "Granel",
-    "active": "Activo",
-    "activo": "Activo",
-    "inactive": "Desactivado",
-    "inactivo": "Desactivado",
-    "desactivado": "Desactivado",
-}
-
-
-def format_display_value(col: str, value: Any) -> str:
-    """Traduce valores técnicos comunes antes de mostrarlos en tablas o detalles."""
-    if value is None:
-        return ""
-    col_l = str(col or "").strip().lower()
-    if isinstance(value, bool):
-        if col_l in {"activo", "activa", "estatus", "estado"}:
-            return "Activo" if value else "Desactivado"
-        return "Sí" if value else "No"
-    text = str(value).strip()
-    if text == "":
-        return ""
-    normalized = text.casefold()
-    if normalized in _DISPLAY_VALUE_TRANSLATIONS:
-        return _DISPLAY_VALUE_TRANSLATIONS[normalized]
-    if col_l in {"activo", "activa", "estatus", "estado"}:
-        if normalized in {"1", "true", "si", "sí", "yes"}:
-            return "Activo"
-        if normalized in {"0", "false", "no"}:
-            return "Desactivado"
-    return text
 
 
 def pretty_cols(cols: list[str]) -> list[str]:
@@ -151,31 +117,9 @@ def is_decimal_unit(unit: str | None) -> bool:
     }
 
 
-def is_granel_product(prod: dict[str, Any] | None) -> bool:
-    """Determina si un producto se maneja como granel."""
-    return is_granel_unit(prod.get("unidad_medida") if prod else None)
-
-
 def is_granel_unit(unit: str | None) -> bool:
     """Determina si una unidad corresponde a un manejo a granel."""
     return str(unit or "").strip().lower() == "granel"
-
-
-def qty_to_calc_units(qty: Any, unit: str | None) -> float:
-    """Convierte la captura de cantidad a la unidad usada en cálculos internos."""
-    q = safe_float(qty)
-    return q / 1000.0 if is_granel_unit(unit) else q
-
-
-def calc_line_amount(qty: Any, unit: str | None, price: Any) -> float:
-    """Calcula el importe de una línea considerando cantidad, precio y formato de unidad."""
-    return qty_to_calc_units(qty, unit) * safe_float(price)
-
-
-def ui_price_to_db(price: Any, unit: str | None) -> float:
-    """Convierte precios desde la interfaz al formato esperado en base de datos."""
-    value = safe_float(price)
-    return round(value / 1000.0, 6) if is_granel_unit(unit) else round(value, 2)
 
 
 def db_price_to_ui(price: Any, unit: str | None) -> float:
@@ -219,28 +163,11 @@ def format_qty_value(qty: Any, unit: str | None) -> str:
         if qg >= 1000 and qg % 1000 == 0:
             return f"{qg // 1000} kg"
         if qg >= 1000:
-            return f"{format_compact_numeric(qg / 1000.0)} kg"
+            return f"{qg // 1000}.{qg % 1000:03d}".rstrip("0") + " kg"
         return f"{qg} g"
     if is_decimal_unit(unit):
         return format_compact_numeric(q)
     return f"{safe_int(q)}"
-
-
-format_stock_value = format_qty_value
-
-
-_DATE_COLS_MX = {
-    "fecha",
-    "fecha_inicio",
-    "fecha_fin",
-    "creado_en",
-    "actualizado_en",
-    "dia",
-    "fecha_compra",
-    "fecha_venta",
-    "fecha_corte",
-    "fecha_movimiento",
-}
 
 
 def format_fecha_mx(value: Any) -> str:
@@ -271,64 +198,3 @@ def fecha_mx_segura(valor: Any) -> str:
         return format_fecha_mx(valor)
     except Exception:  # noqa: BLE001
         return str(valor or "")
-
-
-def format_table_cell_value(col: str, value: Any, row_data: dict[str, Any] | None = None) -> str:
-    """Centraliza el formato mostrado dentro de celdas de tablas."""
-    if value is None:
-        return ""
-    row_data = row_data or {}
-    col_l = str(col or "").strip().lower()
-    unit = row_data.get("unidad_medida") if isinstance(row_data, dict) else None
-
-    if col_l in {
-        "cantidad",
-        "stock",
-        "stock_minimo",
-        "stock_mínimo",
-        "stock_maximo",
-        "stock_máximo",
-    }:
-        return format_qty_value(value, unit) if unit else format_compact_numeric(value)
-
-    money_cols = {
-        "monto",
-        "total",
-        "importe",
-        "precio",
-        "precio_compra",
-        "precio_venta",
-        "costo",
-        "costo_promedio",
-        "valor",
-        "ticket_promedio",
-        "utilidad",
-        "descuento",
-        "ahorro",
-        "pago_recibido",
-        "cambio",
-        "total_sistema",
-        "total_fisico",
-        "diferencia",
-        "subtotal",
-        "valor_descuento",
-    }
-    if col_l in money_cols:
-        return format_compact_numeric(value)
-
-    if col_l in {"activo", "activa", "estatus", "estado"}:
-        return format_display_value(col_l, value)
-
-    if col_l.startswith("puede_") and isinstance(value, (bool, int)):
-        return "✅" if value else "❌"
-
-    # ── Fechas → formato México ──
-    if col_l in _DATE_COLS_MX or col_l.startswith("fecha") or col_l == "dia":
-        return format_fecha_mx(value)
-
-    return format_display_value(col_l, value)
-
-
-def format_report_cell(col: str, value: Any) -> str:
-    """Formatea valores de celdas específicamente para tablas de reportes."""
-    return format_table_cell_value(col, value)

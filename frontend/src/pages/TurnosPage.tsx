@@ -10,7 +10,11 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import { dinero } from '../utils/csv'
 
+type Arqueo = Record<string, number>
+
 interface Turno {
+  revision?: string
+  arqueo: Arqueo | null
   id_turno: number
   id_empleado: number
   cajero: string
@@ -47,13 +51,51 @@ function fecha(valor: string) {
   return new Date(valor).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })
 }
 
+function Conteo({ monedas, confirmar, disabled }: {
+  disabled: boolean
+  monedas: number[]
+  confirmar: (total: number, nota: string, arqueo?: Arqueo) => void
+}) {
+  const [detalle, cambiar] = useState(false)
+  const [cantidades, contar] = useState<Arqueo>({})
+  const total = monedas.reduce((s, d) => s + d * (cantidades[d] || 0), 0) / 100
+  return <form className="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-4" onSubmit={e => {
+    e.preventDefault()
+    const datos = new FormData(e.currentTarget)
+    confirmar(detalle ? total : Number(datos.get('contado')), String(datos.get('nota')),
+      detalle ? Object.fromEntries(monedas.map(d => [d, cantidades[d] || 0])) : undefined)
+  }}>
+    <label className="flex w-full items-center gap-2 text-sm">
+      <input type="checkbox" checked={detalle} onChange={e => cambiar(e.target.checked)} />
+      Contar por denominación
+    </label>
+    {detalle ? <fieldset className="w-full">
+      <legend className="label">Piezas por denominación · incluye el fondo</legend>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
+        {monedas.map(d => <label key={d} className="text-sm">
+          <strong>{dinero(d / 100)}</strong>
+          <input type="number" min="0" max="999999" placeholder="0" className="input"
+            value={cantidades[d] ?? ''} onChange={e => contar({ ...cantidades, [d]: Number(e.target.value) })} />
+          <span className="text-xs tabular-nums">{dinero(d * (cantidades[d] || 0) / 100)}</span>
+        </label>)}
+      </div>
+      <p className="mt-3 text-lg font-semibold">Total contado · {dinero(total)}</p>
+    </fieldset> : <Monto titulo="Efectivo contado con fondo" campo="contado" cero />}
+    <label className="grow"><span className="label">Nota de cierre (opcional)</span>
+      <input className="input" name="nota" maxLength={300} />
+    </label>
+    <button className="btn btn-ghost" disabled={disabled}>Cerrar turno</button>
+  </form>
+}
+
 export function TurnosPage() {
   const { user, bdConectada } = useAuth()
+  const politica = useApi<{ ciego: boolean; centavos: number[] }>('/api/turnos/politica')
   const turnos = useApi<Turno[]>('/api/turnos')
   const [seleccion, seleccionar] = useState<number | null>(null)
   const { ocupado: enCurso, error, mensaje: aviso, avisar, fallar, ejecutar: enviar } = useAccion()
   const [operacion, cambiarOperacion] = useState(() => crypto.randomUUID())
-  const [cierre, confirmar] = useState<{ turno: Turno; contado: number; nota: string } | null>(null)
+  const [cierre, confirmar] = useState<{ turno: Turno; contado: number; nota: string; arqueo?: Arqueo } | null>(null)
   const propio = turnos.data?.find(t => !t.cierre && t.id_empleado === user?.id_empleado)
   const t = turnos.data?.find(f => f.id_turno === seleccion) ?? propio ?? turnos.data?.[0]
   const ruta = '/api/turnos/' + t?.id_turno
@@ -65,6 +107,7 @@ export function TurnosPage() {
     await enviar(async () => {
       const res = await client.post(url, datos)
       if (res.data.id_turno) seleccionar(res.data.id_turno)
+      if (url.endsWith('/politica')) politica.reload()
       formulario?.reset()
       cambiarOperacion(crypto.randomUUID())
       avisar(mensaje)
@@ -93,9 +136,15 @@ export function TurnosPage() {
           <RefreshCw className="h-4 w-4" />Actualizar
         </button>}>
         <div className="p-4">
+          {politica.error && <ErrorState mensaje={politica.error} onRetry={politica.reload} />}
+          {user?.rol === 'DUENO' && politica.data && <label className="mb-4 flex items-center gap-2 text-sm">
+            <input type="checkbox" disabled={bloqueado || politica.loading} checked={politica.data.ciego}
+              onChange={e => void ejecutar('/api/turnos/politica', { ciego: e.target.checked }, 'Política de cierre actualizada.')} />
+            Ocultar el saldo a los cajeros hasta confirmar el cierre · aplica a nuevos turnos
+          </label>}
           {propio ? (
             <button className="btn btn-primary" onClick={() => seleccionar(propio.id_turno)}>
-              <Wallet className="h-4 w-4" />Mi caja · {dinero(propio.disponible)}
+              <Wallet className="h-4 w-4" />Mi caja · {propio.revision ? 'Cierre ciego' : dinero(propio.disponible)}
             </button>
           ) : (
             <form className="flex flex-wrap items-end gap-3" onSubmit={e => {
@@ -120,7 +169,10 @@ export function TurnosPage() {
         </select>
       }>
         <div key={t.id_turno} className="space-y-4 p-4">
-          <div className="rounded-xl bg-brand-50 p-4">
+          {t.revision ? <p className="rounded-xl bg-brand-50 p-4">
+            Cierre ciego · Cuenta todo el efectivo, incluido el fondo. La diferencia aparecerá después del cierre.
+            {t.reservado > 0 && ' Hay reembolsos pendientes en Ventas.'}
+          </p> : <><div className="rounded-xl bg-brand-50 p-4">
             <p className="text-sm">{t.cajero} · {t.ventas} ventas · Efectivo esperado</p>
             <p className="text-2xl font-bold tabular-nums">{dinero(t.esperado)}</p>
             <p className="mt-1 text-xs">Fondo + ventas en efectivo + entradas − retiros − gastos − reembolsos en efectivo</p>
@@ -134,7 +186,7 @@ export function TurnosPage() {
               Entradas: t.entradas, Retiros: t.retiros, Gastos: t.gastos, Reembolsos: t.reembolsos }).map(([concepto, valor]) =>
               <div key={concepto}><dt className="text-xs text-slate-500">{concepto}</dt>
                 <dd className="font-semibold tabular-nums">{dinero(valor)}</dd></div>)}
-          </dl>
+          </dl></>}
           {t.id_turno === propio?.id_turno && <form onSubmit={movimiento}
             className="grid items-end gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2 xl:grid-cols-4">
             <label><span className="label">Movimiento</span>
@@ -152,20 +204,13 @@ export function TurnosPage() {
             <div className="space-y-1 border-t border-slate-100 pt-3 text-sm">
               <strong>Contado {dinero(t.contado)} · Diferencia {dinero(t.diferencia)}</strong>
               <p>Cerrado por {t.cerrado_por} · {fecha(t.cierre)}</p>
+              {t.arqueo && <p>Arqueo · {Object.entries(t.arqueo).filter(([, n]) => n).reverse()
+                .map(([d, n]) => n + ' × ' + dinero(Number(d) / 100)).join(' · ') || 'Sin efectivo'}</p>}
               {t.nota && <p className="break-words">{t.nota}</p>}
             </div>
           ) : (
-            <form className="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-4" onSubmit={e => {
-              e.preventDefault()
-              const datos = new FormData(e.currentTarget)
-              confirmar({ turno: t, contado: Number(datos.get('contado')), nota: String(datos.get('nota')) })
-            }}>
-              <Monto titulo="Efectivo contado con fondo" campo="contado" cero />
-              <label className="grow"><span className="label">Nota de cierre (opcional)</span>
-                <input className="input" name="nota" maxLength={300} />
-              </label>
-              <button className="btn btn-ghost" disabled={bloqueado || t.reservado > 0}>Cerrar turno</button>
-            </form>
+            politica.data && <Conteo key={t.id_turno} monedas={politica.data.centavos} disabled={bloqueado || t.reservado > 0}
+              confirmar={(contado, nota, arqueo) => confirmar({ turno: t, contado, nota, arqueo })} />
           )}
         </div>
       </SectionCard>}
@@ -180,10 +225,10 @@ export function TurnosPage() {
               </div>)}
       </SectionCard>}
       {cierre && <ConfirmDialog abierto titulo={'Cerrar turno de ' + cierre.turno.cajero}
-        mensaje={'Contado ' + dinero(cierre.contado) + ' · Diferencia ' + dinero(cierre.contado - cierre.turno.esperado) + '. El cierre quedará registrado.'}
+        mensaje={'Contado ' + dinero(cierre.contado) + (cierre.turno.revision ? '' : ' · Diferencia ' + dinero(cierre.contado - cierre.turno.esperado)) + '. El cierre quedará registrado.'}
         textoConfirmar="Confirmar cierre" onCancelar={() => confirmar(null)}
         onConfirmar={() => void ejecutar('/api/turnos/' + cierre.turno.id_turno + '/cierre',
-          { contado: cierre.contado, esperado: cierre.turno.esperado, nota: cierre.nota }, 'Turno cerrado.')} />}
+          { contado: cierre.contado, revision: cierre.turno.revision, arqueo: cierre.arqueo, esperado: cierre.turno.esperado, nota: cierre.nota }, 'Turno cerrado.')} />}
     </div>
   )
 }

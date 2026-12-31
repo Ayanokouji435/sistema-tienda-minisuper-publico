@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -28,7 +29,7 @@ from ..errors import mensaje_bd_seguro
 from ..excel import libro_inventario
 from ..schemas import CorteCreateRequest
 from .filtros import rango_fechas
-from ..utils import json_safe, ocultar_columnas, sql_listado, table_payload
+from ..utils import json_safe, sql_listado, tabla_productos, table_payload
 
 logger = logging.getLogger(__name__)
 
@@ -39,23 +40,19 @@ TIPOS_AJUSTE = frozenset({"ENTRADA", "SALIDA", "MERMA", "AJUSTE_POS", "AJUSTE_NE
 TIPOS_POSITIVOS = frozenset({"ENTRADA", "AJUSTE_POS"})
 TIPOS_CON_NOTA = frozenset({"SALIDA", "MERMA", "AJUSTE_NEG"})
 FILTROS_STOCK = frozenset({"ALL", "LOW", "OUT"})
-COLUMNAS_COSTO = {"precio_compra", "costo_promedio"}
 
 
 def _tabla_productos(cols: Any, rows: Any, user: dict[str, Any]) -> dict[str, Any]:
-    tabla = table_payload(cols, rows)
-    if str(user.get("rol", "")).upper() != "DUENO":
-        tabla = ocultar_columnas(tabla, COLUMNAS_COSTO)
-    if not permisos.permitido(user, "puede_ver_stock"):
-        tabla = ocultar_columnas(tabla, {"stock", "stock_minimo", "stock_maximo"})
-    return tabla
+    return tabla_productos(
+        cols, rows, ver_costos=str(user.get("rol", "")).upper() == "DUENO",
+        ver_stock=permisos.permitido(user, "puede_ver_stock"),
+    )
 
 
 TIPOS_MOVIMIENTO = frozenset({"E", "S", "A"})
 REFERENCIAS_MOVIMIENTO = frozenset({"VENTA", "COMPRA", "AJUSTE"})
 
-# Stock en vivo para el modal de ajustes (InventoryAdjustmentView._load_products
-# y _sync_product_info): expone es_granel para mostrar la cantidad en gramos.
+# El formulario de ajustes necesita el stock en vivo y la unidad para mostrar gramos.
 PRODUCTOS_AJUSTE_SQL = """
 SELECT p.id_producto, p.nombre, p.unidad_medida, p.stock,
        CASE WHEN LOWER(LTRIM(RTRIM(p.unidad_medida)))='granel' THEN 1 ELSE 0 END AS es_granel
@@ -118,7 +115,7 @@ def productos_inventario(
     if filtro not in FILTROS_STOCK:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="stock debe ser ALL, LOW (1-5) u OUT (0).",
+            detail="stock debe ser ALL, LOW (stock bajo) u OUT (agotado).",
         )
     cols, rows = inventario.productos(q, filtro, inactivos=inactivos, completo=completo)
     return _tabla_productos(cols, rows, _user)
@@ -203,6 +200,20 @@ def crear_ajuste(
     request: AjustePayload, user: Annotated[dict[str, Any], Depends(require_permiso_ajuste)]
 ) -> dict[str, Any]:
     """Actualiza el stock y registra el ajuste y su movimiento en la misma transacción."""
+    try:
+        with db.sql_cursor(commit=True) as cur:
+            return _aplicar_ajuste(cur, request, user)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("No se pudo aplicar el ajuste de inventario")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=mensaje_bd_seguro(exc),
+        ) from exc
+
+
+def _aplicar_ajuste(cur, request: AjustePayload, user: dict) -> dict:
     tipo = request.tipo.strip().upper()
     if tipo not in TIPOS_AJUSTE:
         raise HTTPException(
@@ -222,100 +233,126 @@ def crear_ajuste(
     if request.id_lote and variacion > 0:
         raise HTTPException(422, "Para entradas, asigna el lote después del ajuste.")
     id_empleado = user["id_empleado"]
-    try:
-        with db.sql_cursor(commit=True) as cur:
-            # UPDLOCK conserva el bloqueo hasta el commit, también durante la validación.
-            cur.execute(
-                "SELECT stock, nombre, unidad_medida FROM dbo.producto WITH (UPDLOCK) "
-                "WHERE id_producto=? AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;",
-                (request.id_producto,),
-            )
-            producto = cur.fetchone()
-            if producto is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="El producto no existe o está inactivo.",
-                )
-            stock_actual, nombre, unidad = producto
-            stock_final = stock_actual + variacion
-            if stock_final < 0:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"No se pueden restar {formatos.format_qty_value(cantidad, unidad)} de {nombre}: "
-                        f"el stock actual es {formatos.format_qty_value(stock_actual, unidad)}."
-                    ),
-                )
-
-            if variacion < 0:
-                # Sin lote explícito la salida descuenta los vencidos primero.
-                # Con lote solo se liberan los vencidos de ese lote.
-                if request.id_lote:
-                    vencidos = cur.execute(
-                        "SELECT ISNULL(SUM(saldo),0) FROM dbo.lote_producto WHERE id_producto=? AND caducidad<? "
-                        "AND id_lote<>?", request.id_producto, fecha.date(), request.id_lote,
-                    ).fetchval()
-                    restante = stock_final - vencidos
-                else:
-                    restante = stock_final
-                lotes.proteger_reserva(cur, request.id_producto, max(0, restante))
-
-            # La identidad pertenece al INSERT del ajuste, no al ámbito de un trigger.
-            cur.execute(
-                "UPDATE dbo.producto SET stock=stock+?, actualizado_en=SYSDATETIME() "
-                "WHERE id_producto=?; "
-                "INSERT INTO dbo.inventario_ajuste"
-                "(fecha, id_producto, id_empleado, tipo, cantidad, nota, creado_por) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?); "
-                "SELECT CAST(SCOPE_IDENTITY() AS int) AS id_ajuste;",
-                (
-                    variacion,
-                    request.id_producto,
-                    fecha,
-                    request.id_producto,
-                    id_empleado,
-                    tipo,
-                    variacion,
-                    nota,
-                    id_empleado,
-                ),
-            )
-            id_ajuste = _id_ajuste_del_lote(cur)
-            if variacion < 0:
-                lotes.salida(cur, request.id_producto, cantidad, id_empleado,
-                             ajuste=id_ajuste, lote=request.id_lote)
-            if tipo == "MERMA":
-                cur.execute(
-                    "UPDATE a SET costo_perdida=ROUND(ABS(a.cantidad)*"
-                    "COALESCE(NULLIF(p.costo_promedio,0),p.precio_compra,0)/"
-                    "CASE WHEN p.unidad_medida='granel' THEN 1000.0 ELSE 1 END,2) "
-                    "FROM dbo.inventario_ajuste a JOIN dbo.producto p ON p.id_producto=a.id_producto "
-                    "WHERE a.id_ajuste=?", id_ajuste,
-                )
-            cur.execute(
-                "INSERT INTO dbo.movimiento_inventario"
-                "(fecha, id_producto, tipo, cantidad, referencia_tipo, referencia_id, "
-                " id_empleado, nota) "
-                "VALUES(?, ?, 'A', ?, 'AJUSTE', ?, ?, ?);",
-                (fecha, request.id_producto, cantidad, id_ajuste, id_empleado, nota),
-            )
-            while cur.nextset():
-                pass  # Un trigger del movimiento también puede comunicar un error al avanzar.
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("No se pudo aplicar el ajuste de inventario")
+    # UPDLOCK conserva el bloqueo hasta el commit, también durante la validación.
+    cur.execute(
+        "SELECT stock, nombre, unidad_medida FROM dbo.producto WITH (UPDLOCK) "
+        "WHERE id_producto=? AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;",
+        (request.id_producto,),
+    )
+    producto = cur.fetchone()
+    if producto is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="El producto no existe o está inactivo.",
+        )
+    stock_actual, nombre, unidad = producto
+    stock_final = stock_actual + variacion
+    if stock_final < 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=mensaje_bd_seguro(exc),
-        ) from exc
+            detail=(
+                f"No se pueden restar {formatos.format_qty_value(cantidad, unidad)} de {nombre}: "
+                f"el stock actual es {formatos.format_qty_value(stock_actual, unidad)}."
+            ),
+        )
 
+    if variacion < 0:
+        # Sin lote explícito la salida descuenta los vencidos primero.
+        # Con lote solo se liberan los vencidos de ese lote.
+        if request.id_lote:
+            vencidos = cur.execute(
+                "SELECT ISNULL(SUM(saldo),0) FROM dbo.lote_producto WHERE id_producto=? AND caducidad<? "
+                "AND id_lote<>?", request.id_producto, fecha.date(), request.id_lote,
+            ).fetchval()
+            restante = stock_final - vencidos
+        else:
+            restante = stock_final
+        lotes.proteger_reserva(cur, request.id_producto, max(0, restante))
+
+    # La identidad pertenece al INSERT del ajuste, no al ámbito de un trigger.
+    cur.execute(
+        "UPDATE dbo.producto SET stock=stock+?, actualizado_en=SYSDATETIME() "
+        "WHERE id_producto=?; "
+        "INSERT INTO dbo.inventario_ajuste"
+        "(fecha, id_producto, id_empleado, tipo, cantidad, nota, creado_por) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?); "
+        "SELECT CAST(SCOPE_IDENTITY() AS int) AS id_ajuste;",
+        (
+            variacion,
+            request.id_producto,
+            fecha,
+            request.id_producto,
+            id_empleado,
+            tipo,
+            variacion,
+            nota,
+            id_empleado,
+        ),
+    )
+    id_ajuste = _id_ajuste_del_lote(cur)
+    if variacion < 0:
+        lotes.salida(cur, request.id_producto, cantidad, id_empleado,
+                     ajuste=id_ajuste, lote=request.id_lote)
+    if tipo == "MERMA":
+        cur.execute(
+            "UPDATE a SET costo_perdida=ROUND(ABS(a.cantidad)*p.costo/p.divisor,2) "
+            "FROM dbo.inventario_ajuste a JOIN dbo.v_costo_producto p ON p.id_producto=a.id_producto "
+            "WHERE a.id_ajuste=?", id_ajuste,
+        )
+    cur.execute(
+        "INSERT INTO dbo.movimiento_inventario"
+        "(fecha, id_producto, tipo, cantidad, referencia_tipo, referencia_id, "
+        " id_empleado, nota) "
+        "VALUES(?, ?, 'A', ?, 'AJUSTE', ?, ?, ?);",
+        (fecha, request.id_producto, cantidad, id_ajuste, id_empleado, nota),
+    )
+    while cur.nextset():
+        pass  # Un trigger del movimiento también puede comunicar un error al avanzar.
     return json_safe({"ok": True, "id_ajuste": id_ajuste, "stock_final": stock_final})
 
 
-# Cada vista exportaba su tabla a Excel en el legado (InventoryView.export_excel,
-# MovementView.export_excel, InventoryAdjustmentView.export_excel y
-# EmployeeConsultView.export_excel). Mismo nombre de hoja y de archivo.
+class PartidaConteo(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    producto: int = Field(gt=0, le=2147483647)
+    stock: int = Field(ge=0, le=2147483647)
+    contado: int = Field(ge=0, le=2147483647)
+    unidad: str = Field(min_length=1, max_length=30)
+
+
+@router.get("/api/inventario/conteo")
+def productos_conteo(user: Annotated[dict, Depends(require_permiso_ajuste)]):
+    with db.sql_cursor() as cur:
+        return json_safe(db.registros(cur, """
+            SELECT id_producto producto,nombre,codigo_barras codigo,stock,unidad_medida unidad
+            FROM dbo.producto WHERE activo=1 AND id_estatus=1 AND ISNULL(eliminado,0)=0
+            ORDER BY nombre,id_producto
+        """))
+
+
+@router.post("/api/inventario/conteo")
+def conciliar_conteo(partidas: list[PartidaConteo], user: Annotated[dict, Depends(require_permiso_ajuste)]):
+    if not 1 <= len(partidas) <= 500 or len({p.producto for p in partidas}) != len(partidas):
+        raise HTTPException(422, "Revisa de 1 a 500 productos distintos por conteo.")
+    cambios = []
+    with db.sql_cursor(commit=True) as cur:
+        for p in sorted(partidas, key=lambda fila: fila.producto):
+            fila = cur.execute(
+                "SELECT stock,unidad_medida FROM dbo.producto WITH (UPDLOCK,HOLDLOCK) WHERE id_producto=? "
+                "AND activo=1 AND id_estatus=1 AND ISNULL(eliminado,0)=0", p.producto,
+            ).fetchone()
+            if not fila or tuple(fila) != (p.stock, p.unidad):
+                raise HTTPException(409, f"Cambió el producto #{p.producto}. Repite el conteo. No se aplicó ningún ajuste.")
+            diferencia = p.contado - p.stock
+            if diferencia:
+                ajuste = AjustePayload(
+                    id_producto=p.producto, tipo="AJUSTE_POS" if diferencia > 0 else "AJUSTE_NEG",
+                    cantidad=abs(diferencia), nota=f"Conteo físico · sistema {p.stock} · contado {p.contado}",
+                )
+                cambios.append(_aplicar_ajuste(cur, ajuste, user))
+    return {"ajustes": len(cambios)}
+
+
+# Nombre de hoja y prefijo del archivo de Excel por vista.
 VISTAS_EXPORT: dict[str, tuple[str, str]] = {
     "productos": ("Inventario", "inventario"),
     "movimientos": ("Movimientos", "movimientos"),
@@ -379,33 +416,25 @@ def exportar_inventario_xlsx(
     )
 
 
+def _cobros_por_metodo(resumen: dict[str, Any]) -> dict[str, Decimal]:
+    return {str(metodo).strip().upper(): Decimal(str(total or 0))
+            for metodo, total in resumen["rows"] if metodo}
+
+
 @router.get("/api/corte/resumen")
 def resumen_corte(_user: Administrador, desde: str = "", hasta: str = "") -> dict[str, Any]:
-    """Resumen del turno de HOY (hora CDMX), como CashClosureView._today_summary.
+    """Resumen de caja de hoy (hora CDMX).
 
     Los parámetros siguen permitiendo consultar otro rango explícitamente.
     """
     hoy = fechas.get_cdmx_now_naive().date().isoformat()
-    inicio, fin = rango_fechas(desde or hoy, hasta or hoy)
+    inicio, fin = rango_fechas(desde.strip() or hoy, hasta.strip() or hoy)
     resumen = reportes.fetch_cash_summary(inicio, fin)
 
-    columnas = [str(col).strip().lower() for col in resumen.get("cols", [])]
-    indice_metodo = columnas.index("metodo_pago") if "metodo_pago" in columnas else 0
-    indice_total = columnas.index("total") if "total" in columnas else len(columnas) - 1
-    breakdown: dict[str, float] = {}
-    for fila in resumen.get("rows", []):
-        if indice_metodo >= len(fila) or indice_total >= len(fila):
-            continue
-        metodo = str(fila[indice_metodo] or "").strip().upper()
-        if metodo:
-            breakdown[metodo] = float(fila[indice_total] or 0)
+    breakdown = _cobros_por_metodo(resumen)
 
-    where = " WHERE fecha >= CAST(? AS date) AND fecha < DATEADD(day, 1, CAST(? AS date));"
     try:
-        fila_ventas = db.fetchone("SELECT COUNT(*) FROM dbo.venta" + where, (inicio, fin))
-        fila_extremos = db.fetchone(
-            "SELECT MIN(fecha), MAX(fecha) FROM dbo.venta" + where, (inicio, fin)
-        )
+        ventas, fila_extremos = reportes.ventas_del_corte(inicio, fin)
     except Exception as exc:
         logger.exception("No se pudo consultar el resumen de ventas")
         raise HTTPException(
@@ -419,7 +448,7 @@ def resumen_corte(_user: Administrador, desde: str = "", hasta: str = "") -> dic
             "rows": resumen.get("rows", []),
             "total": resumen.get("total", 0),
             "breakdown": breakdown,
-            "ventas": formatos.safe_int(fila_ventas[0] if fila_ventas else 0),
+            "ventas": ventas,
             "primera_venta": fila_extremos[0] if fila_extremos else None,
             "ultima_venta": fila_extremos[1] if fila_extremos else None,
         }
@@ -433,31 +462,14 @@ def historial_corte(_user: Administrador, desde: str = "", hasta: str = "") -> d
     return table_payload(*historial.fetch_cash_history(inicio, fin))
 
 
-def total_efectivo_del_resumen(resumen: dict[str, Any]) -> float:
-    """Extrae el total en efectivo de fetch_cash_summary.
-
-    fetch_cash_summary devuelve cols=['metodo_pago','total'] y las filas con
-    el método en la primera columna (por ejemplo ('EFECTIVO', 1729.00)), no
-    una columna por método. Buscar 'efectivo' en cols devolvía siempre 0.
-    """
-    columnas = [str(col).strip().lower() for col in resumen.get("cols", [])]
-    indice_metodo = columnas.index("metodo_pago") if "metodo_pago" in columnas else 0
-    indice_total = columnas.index("total") if "total" in columnas else len(columnas) - 1
-    for fila in resumen.get("rows", []):
-        if indice_metodo < len(fila) and str(fila[indice_metodo]).strip().upper() == "EFECTIVO":
-            return float(fila[indice_total] or 0)
-    return 0.0
-
-
 @router.post("/api/corte")
 def crear_corte(request: CorteCreateRequest, user: Administrador) -> dict[str, Any]:
     fecha = fechas.get_cdmx_now_naive()
     hoy = fecha.date().isoformat()
     resumen = reportes.fetch_cash_summary(hoy, hoy)
-    total_sistema = total_efectivo_del_resumen(resumen)
-    total_fisico = round(float(request.total_fisico), 2)
-    total_sistema = round(total_sistema, 2)
-    diferencia = round(total_fisico - total_sistema, 2)
+    total_sistema = _cobros_por_metodo(resumen).get("EFECTIVO", Decimal(0))
+    total_fisico = request.total_fisico.quantize(Decimal("0.01"))
+    diferencia = total_fisico - total_sistema
     db.execute(
         sql_comun.INSERTAR_CORTE,
         (
@@ -471,7 +483,7 @@ def crear_corte(request: CorteCreateRequest, user: Administrador) -> dict[str, A
     )
     return {
         "ok": True,
-        "total_sistema": total_sistema,
-        "total_fisico": total_fisico,
-        "diferencia": diferencia,
+        "total_sistema": float(total_sistema),
+        "total_fisico": float(total_fisico),
+        "diferencia": float(diferencia),
     }

@@ -7,8 +7,8 @@ export { formatFechaMX, formatearCantidad, formatCompactNumber }
 /** Utilidades de presentación y exportación de tablas. */
 
 /** Equivalencia de encabezados técnicos a etiquetas legibles. */
-const PRETTY_HEADERS: Record<string, string> = {
-  id_producto: 'Clave de producto',
+export const ENCABEZADOS_COMUNES: Record<string, string> = {
+  id: 'ID',
   nombre: 'Nombre',
   codigo_barras: 'Código de barras',
   marca: 'Marca',
@@ -17,19 +17,32 @@ const PRETTY_HEADERS: Record<string, string> = {
   precio_venta: 'Precio venta',
   stock: 'Stock',
   activo: 'Activo',
-  id_cliente: 'ID Cliente',
   telefono: 'Teléfono',
   creado_en: 'Creado',
   actualizado_en: 'Actualizado',
-  id_proveedor: 'ID Proveedor',
-  id_empleado: 'ID Empleado',
   usuario: 'Usuario',
-  password: 'Contraseña',
   rol: 'Rol',
-  id_venta: 'ID Venta',
   fecha: 'Fecha',
   hora: 'Hora',
   total: 'Total',
+  cambio: 'Cambio',
+  metodo_pago: 'Método de pago',
+  empleado: 'Empleado',
+  tipo: 'Tipo',
+  fecha_inicio: 'Fecha inicio',
+  fecha_fin: 'Fecha fin',
+  activa: 'Activa',
+  estatus: 'Estatus',
+}
+
+const PRETTY_HEADERS: Record<string, string> = {
+  ...ENCABEZADOS_COMUNES,
+  id_producto: 'Clave de producto',
+  id_cliente: 'ID Cliente',
+  id_proveedor: 'ID Proveedor',
+  id_empleado: 'ID Empleado',
+  password: 'Contraseña',
+  id_venta: 'ID Venta',
   pago_recibido: 'Pagó con',
   efectivo: 'Efectivo',
   electronico: 'Pago electrónico',
@@ -37,21 +50,14 @@ const PRETTY_HEADERS: Record<string, string> = {
   comision: 'Comisión',
   deposito: 'Depósito',
   limite: 'Límite',
-  reembolsado: 'Reembolsado',
+  reembolsado: 'Reembolsado acumulado',
   costo_perdida: 'Pérdida estimada',
   ventas_30_dias: 'Ventas en 30 días',
-  cambio: 'Cambio',
   estado: 'Estado',
-  metodo_pago: 'Método de pago',
   cliente: 'Cliente',
-  empleado: 'Empleado',
   id_compra: 'ID Compra',
   id_promocion: 'ID Promoción',
-  tipo: 'Tipo',
   valor: 'Valor de descuento',
-  fecha_inicio: 'Fecha inicio',
-  fecha_fin: 'Fecha fin',
-  activa: 'Activa',
   id_movimiento: 'ID Movimiento',
   producto: 'Producto',
   referencia_tipo: 'Referencia',
@@ -65,7 +71,6 @@ const PRETTY_HEADERS: Record<string, string> = {
   puede_editar_inventario: 'Editar inventario',
   puede_gestionar_promociones: 'Gestionar promociones',
   puede_gestionar_empleados: 'Gestionar empleados',
-  estatus: 'Estatus',
   id_estatus: 'ID Estatus',
   unidad_medida: 'Unidad',
   cantidad: 'Cantidad',
@@ -75,7 +80,6 @@ const PRETTY_HEADERS: Record<string, string> = {
   total_sistema: 'Total sistema',
   total_fisico: 'Total físico',
   folio: 'N°',
-  id: 'ID',
   id_ajuste: 'ID ajuste',
   numero_factura: 'N.º de factura',
   puede_exportar_reportes: 'Exportar reportes',
@@ -113,15 +117,14 @@ const COLUMNAS_CANTIDAD = new Set([
 const COLUMNAS_DINERO = new Set([
   'monto', 'total', 'importe', 'precio', 'precio_compra', 'precio_venta',
   'costo', 'costo_promedio', 'valor', 'ticket_promedio', 'utilidad',
-  'descuento', 'ahorro', 'pago_recibido', 'cambio', 'total_sistema', 'efectivo', 'electronico', 'reembolsado', 'costo_perdida',
+  'descuento', 'descuento_aplicado', 'ahorro', 'pago_recibido', 'cambio', 'total_sistema', 'efectivo', 'electronico', 'reembolsado', 'costo_perdida',
   'credito', 'saldo', 'limite', 'comision', 'deposito', 'importe',
   'catalogo', 'aplicado',
   'total_fisico', 'diferencia', 'subtotal', 'valor_descuento', 'pago_con',
 ])
 
-const COLUMNAS_FECHA = new Set([
-  'fecha', 'fecha_inicio', 'fecha_fin', 'creado_en', 'actualizado_en', 'dia',
-  'fecha_compra', 'fecha_venta', 'fecha_corte', 'fecha_movimiento',
+export const FECHAS_CATALOGO = new Set([
+  'fecha', 'fecha_inicio', 'fecha_fin', 'creado_en', 'actualizado_en', 'fecha_caducidad',
 ])
 
 /** Convierte un nombre técnico en una etiqueta legible. */
@@ -197,7 +200,7 @@ export function formatearCelda(
     return value ? '✅' : '❌'
   }
 
-  if (COLUMNAS_FECHA.has(colL) || colL.startsWith('fecha') || colL === 'dia') {
+  if (FECHAS_CATALOGO.has(colL) || colL.startsWith('fecha') || colL === 'dia') {
     return formatFechaMX(value)
   }
 
@@ -232,6 +235,15 @@ export function sanitizarFormulaCsv(valor: unknown): string {
   return texto
 }
 
+/** Conserva los índices originales para abrir el detalle al pulsar una fila. */
+export function camposVisibles(data: TableData) {
+  const venta = data.columns.indexOf('_id_venta_real')
+  return data.columns.map((nombre, i) => ({ nombre, i })).filter(({ nombre, i }) => {
+    if (nombre === 'folio' && venta >= 0) return data.rows.some(fila => fila[i] !== fila[venta])
+    return nombre !== 'estado' || data.rows.some(fila => fila[i] != null)
+  })
+}
+
 export function contenidoCsv(data: TableData): string {
   // Los saltos de línea se reemplazan por espacios antes de exportar.
   const escapar = (valor: unknown) => {
@@ -241,8 +253,7 @@ export function contenidoCsv(data: TableData): string {
     return `"${texto}"`
   }
 
-  const campos = data.columns.map((nombre, i) => ({ nombre, i }))
-    .filter(({ nombre, i }) => nombre !== 'estado' || data.rows.some((fila) => fila[i] != null))
+  const campos = camposVisibles(data)
   const unidad = data.columns.indexOf('unidad_medida')
   const lineas = [
     campos.map(({ nombre }) => escapar(prettyColumnName(nombre))).join(','),

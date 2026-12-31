@@ -53,7 +53,8 @@ def fetch_sale_detail(id_venta: int):
     """Obtiene el detalle completo de una venta específica."""
     cols, rows = fetchall(
         """
-        SELECT d.id_producto, p.nombre, p.unidad_medida, d.cantidad, d.precio, d.descuento_aplicado
+        SELECT d.id_producto, p.nombre, p.unidad_medida, d.cantidad, d.precio, d.descuento_aplicado,
+               d.total_linea AS importe
         FROM dbo.detalle_venta d
         JOIN dbo.producto p ON p.id_producto = d.id_producto
         WHERE d.id_venta=?

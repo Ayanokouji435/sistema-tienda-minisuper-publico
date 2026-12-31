@@ -20,6 +20,11 @@ def turno_venta(cur, empleado):
 
 def comprobar_pendientes(cur, empleado):
     if cur.execute(
+        "SELECT 1 FROM dbo.servicio_caja s JOIN dbo.turno_caja t ON s.id_turno=t.id_turno "
+        "WHERE t.id_empleado=? AND s.estado='PENDIENTE'", empleado,
+    ).fetchval():
+        raise HTTPException(409, "Revisa las recargas o pagos pendientes en Servicios.")
+    if cur.execute(
         "SELECT TOP 1 r.id_venta FROM dbo.reembolso_proveedor r JOIN dbo.turno_caja t ON r.id_turno=t.id_turno "
         "WHERE t.id_empleado=? AND r.estado='PENDIENTE'", empleado,
     ).fetchval():

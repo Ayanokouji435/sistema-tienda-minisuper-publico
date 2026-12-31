@@ -213,6 +213,10 @@ def configuracion_tarea(frecuencia=None, hora=None, externa="") -> dict[str, str
     if not getattr(sys, "frozen", False):
         lanzador = Path(__file__).resolve().parent.parent / "desktop" / "main.py"
         comando += f' "{lanzador}"'
+    if sede := os.getenv("MINISUPER_SEDE"):
+        from uuid import UUID
+
+        comando += " --sede " + UUID(sede).hex
     return {
         "nombre": os.getenv("BACKUP_TASK_NAME", "").strip() or RESPALDOS_BD_TASK_NAME,
         "comando": comando + " --backup-auto",
@@ -337,15 +341,10 @@ def registrar_historial_respaldo_bd(
     )
 
 
-def _registrar_historial_respaldo_bd_seguro(
-    operacion: str,
-    archivo: str | None,
-    estado: str,
-    mensaje: str | None = None,
-    tamano_bytes: int | None = None,
-):
+def _registrar_error_respaldo(operacion, archivo, mensaje, tamano_bytes=None):
+    """El fallo del historial no debe ocultar el error de respaldo original."""
     try:
-        registrar_historial_respaldo_bd(operacion, archivo, estado, mensaje, tamano_bytes)
+        registrar_historial_respaldo_bd(operacion, archivo, "ERROR", mensaje, tamano_bytes)
     except Exception:
         logger.exception("No se pudo registrar historial de respaldo")
 
@@ -507,7 +506,53 @@ def _opciones_backup_sql() -> str:
     return ", ".join(opciones)
 
 
-def _ejecutar_backup_sql_server_en_ruta_servidor(server_backup_path: str):
+def _probar_restauracion(cur, path_lit: str):
+    """Restaura bajo un nombre aleatorio sin REPLACE y comprueba la integridad física y lógica."""
+    nombre = "MiniSuper_verificacion_" + uuid4().hex
+    ident = _sql_identifier(nombre)
+    if cur.execute("SELECT DB_ID(?)", nombre).fetchval() is not None:
+        raise RuntimeError("No se pudo reservar la base temporal.")
+    cur.execute(f"RESTORE FILELISTONLY FROM DISK={path_lit}")
+    archivos = [(r.LogicalName, r.Type) for r in cur.fetchall()]
+    if not archivos or any(tipo not in ("D", "L") for _, tipo in archivos):
+        raise RuntimeError("El respaldo contiene archivos no admitidos para la prueba.")
+    directorios = cur.execute(
+        "SELECT CAST(SERVERPROPERTY('InstanceDefaultDataPath') AS nvarchar(4000)),"
+        "CAST(SERVERPROPERTY('InstanceDefaultLogPath') AS nvarchar(4000))"
+    ).fetchone()
+    rutas, movimientos = [], []
+    for indice, (logico, tipo) in enumerate(archivos):
+        base = directorios[int(tipo == "L")]
+        if not base:
+            raise RuntimeError("SQL Server no devolvió la carpeta de datos.")
+        sep = "/" if base.startswith("/") else chr(92)
+        ruta = base.rstrip(sep) + sep + nombre + f"_{indice}." + ("ldf" if tipo == "L" else "mdf")
+        rutas.append(ruta)
+        movimientos.append(f"MOVE {_sql_literal(logico)} TO {_sql_literal(ruta)}")
+    try:
+        cur.execute(f"RESTORE DATABASE {ident} FROM DISK={path_lit} WITH CHECKSUM, " + ", ".join(movimientos))
+        _drain_admin_cursor(cur)
+        cur.execute(f"DBCC CHECKDB ({ident}) WITH NO_INFOMSGS, ALL_ERRORMSGS, TABLERESULTS")
+        while True:
+            if cur.description and cur.fetchone() is not None:
+                raise RuntimeError("SQL Server detectó errores en la copia restaurada.")
+            if not cur.nextset():
+                break
+        cur.execute(f"SELECT TOP 1 id_producto FROM {ident}.dbo.producto")
+        cur.fetchall()
+    finally:
+        # Sólo retirar la base generada aquí si todos sus archivos pertenecen a la prueba.
+        actuales = {r[0] for r in cur.execute(
+            "SELECT physical_name FROM sys.master_files WHERE database_id=DB_ID(?)", nombre
+        ).fetchall()}
+        if actuales:
+            if actuales != set(rutas):
+                raise RuntimeError(f"Rutas inesperadas en {nombre}. Se conservó la base para revisión.")
+            cur.execute(f"DROP DATABASE {ident}")
+            _drain_admin_cursor(cur)
+
+
+def _ejecutar_backup_sql_server_en_ruta_servidor(server_backup_path: str, probar: bool, copia_local: str | None = None):
     db_ident = _sql_identifier(DB_NAME)
     db_lit = _sql_literal(DB_NAME)
     path_lit = _sql_literal(server_backup_path)
@@ -522,6 +567,10 @@ def _ejecutar_backup_sql_server_en_ruta_servidor(server_backup_path: str):
         _drain_admin_cursor(cur)
         cur.execute(f"RESTORE VERIFYONLY FROM DISK = {path_lit};")
         _drain_admin_cursor(cur)
+        if copia_local:
+            _copy_from_container(server_backup_path, copia_local)
+        if probar:
+            _probar_restauracion(cur, path_lit)
     finally:
         try:
             if cur is not None:
@@ -534,17 +583,16 @@ def _ejecutar_backup_sql_server_en_ruta_servidor(server_backup_path: str):
             logger.exception("No se pudo cerrar conexion de backup")
 
 
-def _ejecutar_backup_sql_server(backup_path: str):
+def _ejecutar_backup_sql_server(backup_path: str, probar: bool):
     if _docker_container_available():
         container_path = _container_backup_path_for(backup_path, "backup")
         try:
-            _ejecutar_backup_sql_server_en_ruta_servidor(container_path)
-            _copy_from_container(container_path, backup_path)
+            _ejecutar_backup_sql_server_en_ruta_servidor(container_path, probar, backup_path)
         finally:
             _remove_container_file(container_path)
         return
 
-    _ejecutar_backup_sql_server_en_ruta_servidor(backup_path)
+    _ejecutar_backup_sql_server_en_ruta_servidor(backup_path, probar)
 
 
 def _crear_respaldo_bd(carpeta: str | None, operacion: str) -> dict[str, Any]:
@@ -553,14 +601,16 @@ def _crear_respaldo_bd(carpeta: str | None, operacion: str) -> dict[str, Any]:
     backup_path = _ruta_respaldo_manual_disponible(backup_dir)
     try:
         asegurar_tabla_historial_respaldos_bd()
-        _ejecutar_backup_sql_server(backup_path)
+        probar = operacion in ("BACKUP_AUTOMATICO", "BACKUP_ACTUALIZACION")
+        _ejecutar_backup_sql_server(backup_path, probar)
         if not os.path.isfile(backup_path):
             raise RuntimeError(
                 "SQL Server termino el respaldo, pero el archivo no aparece en la carpeta local. "
                 f"Verifica que SQL Server pueda escribir o copiar archivos hacia: {backup_dir}"
             )
         size = os.path.getsize(backup_path)
-        registrar_historial_respaldo_bd(operacion, backup_path, "OK", "Respaldo creado", size)
+        mensaje = "Restauración temporal y CHECKDB correctos" if probar else "Respaldo creado"
+        registrar_historial_respaldo_bd(operacion, backup_path, "OK", mensaje, size)
         return {
             "ruta": backup_path,
             "nombre": os.path.basename(backup_path),
@@ -573,13 +623,17 @@ def _crear_respaldo_bd(carpeta: str | None, operacion: str) -> dict[str, Any]:
             f"Verifica permisos de escritura sobre: {backup_dir}. "
             f"Detalle: {exc}"
         )
-        _registrar_historial_respaldo_bd_seguro(operacion, backup_path, "ERROR", mensaje, None)
+        _registrar_error_respaldo(operacion, backup_path, mensaje, None)
         raise RuntimeError(mensaje) from exc
 
 
 def crear_respaldo_manual_bd(carpeta: str | None = None) -> dict[str, Any]:
     """Crea un respaldo manual .bak en la carpeta local de respaldos."""
     return _crear_respaldo_bd(carpeta, "BACKUP_MANUAL")
+
+
+def antes_de_actualizar():
+    return _crear_respaldo_bd(None, "BACKUP_ACTUALIZACION")
 
 
 def crear_respaldo_automatico_bd(carpeta: str | None = None) -> dict[str, Any]:
@@ -609,7 +663,7 @@ def crear_respaldo_automatico_bd(carpeta: str | None = None) -> dict[str, Any]:
             temporal.unlink(missing_ok=True)
     except (OSError, ValueError) as exc:
         mensaje = "Respaldo local creado. No se pudo verificar la copia externa."
-        _registrar_historial_respaldo_bd_seguro("COPIA_EXTERNA", externa, "ERROR", mensaje, None)
+        _registrar_error_respaldo("COPIA_EXTERNA", externa, mensaje, None)
         raise RuntimeError(mensaje) from exc
     registrar_historial_respaldo_bd("COPIA_EXTERNA", str(destino), "OK", "Copia verificada", resultado["tamano_bytes"])
     return {**resultado, "externa": str(destino)}
@@ -697,7 +751,7 @@ def restaurar_respaldo_bd(ruta_bak: str) -> dict[str, Any]:
             "Verifica que SQL Server pueda leer el archivo .bak y que no haya sesiones activas. "
             f"Detalle: {exc}"
         )
-        _registrar_historial_respaldo_bd_seguro("RESTAURACION", backup_path, "ERROR", mensaje, size)
+        _registrar_error_respaldo("RESTAURACION", backup_path, mensaje, size)
         raise RuntimeError(mensaje) from exc
 
 

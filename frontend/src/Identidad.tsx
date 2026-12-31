@@ -4,6 +4,8 @@ import client, { API_URL } from './api/client'
 export interface Marca {
   nombre: string
   subtitulo: string
+  pie_ticket: string
+  pie_reporte: string
   logo_principal: string
   logo_secundario: string
   principal_personalizado: boolean
@@ -13,6 +15,8 @@ export interface Marca {
 const PREDETERMINADA: Marca = {
   nombre: 'Sistema Tienda MiniSuper',
   subtitulo: '',
+  pie_ticket: 'VUELVA PRONTO',
+  pie_reporte: '',
   logo_principal: '',
   logo_secundario: '',
   principal_personalizado: false,

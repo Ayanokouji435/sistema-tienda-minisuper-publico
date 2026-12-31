@@ -113,7 +113,7 @@ def login(request: LoginRequest, http_request: Request, response: Response) -> T
 def register(request: RegisterRequest) -> RegisterResponse:
     """Crea una cuenta de consulta solo si el registro publico esta habilitado.
 
-    El rol y los permisos de consulta son fijos en ambas interfaces.
+    El rol y los permisos de consulta son fijos.
     """
     usuario = request.usuario.strip()
     registrar_consulta(request.nombre, usuario, request.password, request.confirmar_password)

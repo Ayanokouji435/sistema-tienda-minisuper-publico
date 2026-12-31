@@ -1,3 +1,4 @@
+import { Impresora } from '../components/Impresora'
 import { useEffect, useState } from 'react'
 import {
   CalendarClock,
@@ -9,6 +10,7 @@ import {
   RotateCcw,
 } from 'lucide-react'
 import client, { errorMessage } from '../api/client'
+import { useAccion } from '../api/useAccion'
 import { useApi } from '../api/useApi'
 import { useAuth } from '../auth/AuthContext'
 import { DataTable } from '../components/ui/DataTable'
@@ -53,19 +55,6 @@ interface CarpetaResponse {
   }
 }
 
-interface ConfigImpresora {
-  configurada: string
-  entorno: string
-  impresora_predeterminada: string
-  impresoras_disponibles: string[]
-  efectiva: string | null
-  papel_ancho_mm: number
-  papel_alto_min_mm: number
-  papel_bottom_feed_mm: number
-  papel_alto_max_mm: number
-  copias: number
-}
-
 type Accion = 'crear' | 'restaurar' | 'tarea' | 'abrir'
 
 function nombreArchivo(ruta: string): string {
@@ -77,17 +66,15 @@ export function RespaldosPage() {
   const { user, logout } = useAuth()
   const esAdmin = user?.rol === 'DUENO'
   const { data, error, loading, reload } = useApi<RespaldoResponse>('/api/respaldos')
+  const salud = useApi<Record<string, string>>('/api/respaldos/diagnostico')
+  const reparacion = useAccion()
   const carpeta = useApi<CarpetaResponse>('/api/respaldos/carpeta')
-  const impresora = useApi<ConfigImpresora>('/api/impresion/impresora')
   const [tab, setTab] = useState<'archivos' | 'historial'>('archivos')
   const [ruta, setRuta] = useState('')
   const [password, setPassword] = useState('')
   const [mensaje, setMensaje] = useState('')
   const [errorAccion, setErrorAccion] = useState('')
   const [ocupado, setOcupado] = useState(false)
-  const [impresoraSel, setImpresoraSel] = useState('')
-  const [guardandoImpresora, setGuardandoImpresora] = useState(false)
-  const [errorImpresora, setErrorImpresora] = useState('')
   const [frecuencia, elegir] = useState('DAILY')
   const [hora, programar] = useState('20:00')
   const [externa, destino] = useState('')
@@ -100,14 +87,9 @@ export function RespaldosPage() {
     }
   }, [carpeta.data])
 
-  useEffect(() => {
-    if (impresora.data) setImpresoraSel(impresora.data.configurada || '')
-  }, [impresora.data])
-
   const actualizar = () => {
     reload()
     carpeta.reload()
-    impresora.reload()
   }
 
   const ejecutar = async (accion: Accion) => {
@@ -156,23 +138,6 @@ export function RespaldosPage() {
     }
   }
 
-  const guardarImpresora = async (nombre: string) => {
-    setImpresoraSel(nombre)
-    setGuardandoImpresora(true)
-    setErrorImpresora('')
-    setMensaje('')
-    try {
-      const respuesta = await client.post('/api/impresion/impresora', { nombre: nombre || null })
-      setMensaje(`Impresora guardada: ${respuesta.data.configurada || 'predeterminada de Windows'}`)
-      impresora.reload()
-    } catch (err: unknown) {
-      setErrorImpresora(errorMessage(err))
-      impresora.reload()
-    } finally {
-      setGuardandoImpresora(false)
-    }
-  }
-
   if (loading) return <LoadingState mensaje="Consultando respaldos…" />
   if (error) return <ErrorState mensaje={error} onRetry={reload} />
 
@@ -204,6 +169,23 @@ export function RespaldosPage() {
 
   return (
     <>
+      <SectionCard titulo="Diagnóstico del sistema" subtitulo="Estado de esta tienda">
+        <div className="space-y-3 p-5 text-sm">
+          <dl className="grid gap-3 sm:grid-cols-3">
+            {Object.entries(salud.data ?? {}).map(([nombre, valor]) =>
+              <div key={nombre}><dt className="font-semibold">{nombre}</dt><dd>{valor}</dd></div>)}
+          </dl>
+          <p>La reparación renueva conexiones inactivas, crea la carpeta y el historial si faltan y reintenta los reportes pendientes. Para aplicar actualizaciones de la base, reinicia el sistema.</p>
+          <button className="btn btn-ghost" disabled={salud.loading} onClick={salud.reload}>Comprobar</button>
+          <button className="btn btn-primary" disabled={reparacion.ocupado} onClick={() => void reparacion.ejecutar(async () => {
+            await client.post('/api/respaldos/reparar', {}, { timeout: 120000 })
+            salud.reload()
+            carpeta.reload()
+            reparacion.avisar('Revisión terminada. Consulta el estado actualizado.')
+          })}>Reparar automáticamente</button>
+          <p role="status">{reparacion.error || salud.error || reparacion.mensaje}</p>
+        </div>
+      </SectionCard>
       <SectionCard
         titulo="Ubicación de los respaldos"
         subtitulo="Carpeta local, base de datos y programación"
@@ -291,7 +273,7 @@ export function RespaldosPage() {
         </SectionCard>
       </div>
 
-      <SectionCard titulo="Respaldo automático" subtitulo="Tarea programada de Windows">
+      <SectionCard titulo="Respaldo automático" subtitulo="La tarea de Windows también prueba una restauración temporal y revisa su integridad. Necesita espacio para una copia de la base.">
         <div className="flex flex-wrap items-center gap-2 p-5">
           <label><span className="label">Frecuencia</span>
             <select className="input" value={frecuencia} onChange={e => elegir(e.target.value)}>
@@ -320,36 +302,7 @@ export function RespaldosPage() {
         </div>
       </SectionCard>
 
-      <SectionCard titulo="Impresora de tickets" subtitulo="Impresora térmica de 80 mm">
-        <div className="space-y-3 p-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              className="input"
-              aria-label="Impresora de tickets"
-              value={impresoraSel}
-              disabled={!esAdmin || guardandoImpresora || !impresora.data?.impresoras_disponibles?.length}
-              onChange={(event) => guardarImpresora(event.target.value)}
-            >
-              <option value="">Predeterminada de Windows</option>
-              {(impresora.data?.impresoras_disponibles ?? []).map((nombre) => (
-                <option key={nombre} value={nombre}>
-                  {nombre}
-                </option>
-              ))}
-            </select>
-            <span className="text-sm text-slate-500">
-              Efectiva: {impresora.data?.efectiva ?? 'ninguna'}
-            </span>
-          </div>
-          <p className="text-xs text-slate-400">
-            Papel: {impresora.data?.papel_ancho_mm ?? 80} mm de ancho · alto dinámico (mín.{' '}
-            {impresora.data?.papel_alto_min_mm ?? 45} mm + {impresora.data?.papel_bottom_feed_mm ?? 5} mm de
-            avance, máx. {impresora.data?.papel_alto_max_mm ?? 3200} mm) · {impresora.data?.copias ?? 1} copia.
-          </p>
-          {!esAdmin && <p className="text-xs text-slate-400">Solo el rol DUENO puede cambiar la impresora.</p>}
-          {errorImpresora && <p className="text-xs text-rose-700">{errorImpresora}</p>}
-        </div>
-      </SectionCard>
+      <Impresora />
 
       {mensaje && <div className="card break-all px-5 py-3 text-sm text-emerald-700">{mensaje}</div>}
       {errorAccion && <div className="card px-5 py-3 text-sm text-rose-700">{errorAccion}</div>}

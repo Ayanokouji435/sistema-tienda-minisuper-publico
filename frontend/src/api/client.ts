@@ -18,6 +18,7 @@ client.interceptors.response.use(
   (error) => {
     const url = String(error.config?.url ?? '')
     const esSesion = url.includes('/auth/me')
+    if (error.response?.status === 423 && !esSesion) window.dispatchEvent(new Event('sesion-bloqueada'))
     if (error.response?.status === 503) window.dispatchEvent(new Event('bd-no-disponible'))
     if (error.response?.status === 401 && !url.includes('/auth/login') && !esSesion) {
       if (window.location.pathname !== '/login') window.location.assign('/login')

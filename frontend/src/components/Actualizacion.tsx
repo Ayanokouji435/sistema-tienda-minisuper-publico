@@ -33,7 +33,7 @@ export function Actualizacion() {
     setOcupado(true)
     setError('')
     try {
-      await client.post('/api/config/actualizaciones/instalar', null, { params: { version } })
+      await client.post('/api/config/actualizaciones/instalar', null, { params: { version }, timeout: 0 })
     } catch (err) {
       setError(errorMessage(err))
       setOcupado(false)
@@ -49,12 +49,12 @@ export function Actualizacion() {
       </div>
       <button type="button" className="btn btn-primary" disabled={ocupado} onClick={() => setConfirmar(true)}>
         <Download className="h-4 w-4" aria-hidden="true" />
-        {ocupado ? 'Abriendo instalador…' : 'Instalar actualización'}
+        {ocupado ? 'Comprobando respaldo…' : 'Instalar actualización'}
       </button>
       <ConfirmDialog
         abierto={confirmar}
         titulo={`¿Instalar la versión ${version}?`}
-        mensaje="La aplicación se cerrará y se abrirá el instalador. Termina los cobros y guarda tu trabajo antes de continuar."
+        mensaje="Termina los cobros y guarda tu trabajo. Primero se creará y probará un respaldo. Si la prueba pasa, la aplicación se cerrará y se abrirá el instalador."
         textoConfirmar="Instalar actualización"
         onCancelar={() => setConfirmar(false)}
         onConfirmar={instalar}

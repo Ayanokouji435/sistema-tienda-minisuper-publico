@@ -1,4 +1,4 @@
-import { cantidadInventario as formatoCantidad, esGranelUnidad } from '../utils/cantidades'
+import { cantidadInventario as formatoCantidad, esProductoGranel, stockBajo } from '../utils/cantidades'
 import { descargarArchivo } from '../api/descargas'
 import { Modal } from '../components/ui/Modal'
 import { hoy, isoLocal } from '../utils/fechas'
@@ -143,7 +143,7 @@ function filtrosIniciales(stock: string = 'ALL'): Filtros {
 function formatearCelda(columna: string, valor: CellValue, unidad: string): string {
   if (valor === null || valor === undefined || valor === '') return ''
   const nombre = columna.trim().toLowerCase()
-  if (nombre === 'stock' || nombre === 'cantidad') {
+  if (nombre === 'stock' || nombre === 'stock_minimo' || nombre === 'cantidad') {
     return formatoCantidad(valor, unidad)
   }
   if (nombre === 'precio_venta' || nombre === 'precio_compra') return numero(valor)
@@ -153,7 +153,7 @@ function formatearCelda(columna: string, valor: CellValue, unidad: string): stri
 
 /**
  * Tabla de inventario con alerta visual: fila roja si stock <= 0,
- * amarilla si está entre 1 y 5, con tooltip explicativo.
+ * amarilla al alcanzar el mínimo configurado.
  */
 function TablaStock({ data }: { data: TableData }) {
   const indiceStock = data.columns.indexOf('stock')
@@ -181,7 +181,7 @@ function TablaStock({ data }: { data: TableData }) {
               const unidad = String(fila[indiceUnidad] ?? '')
               const stock = Number(fila[indiceStock] ?? 0)
               const agotado = indiceStock >= 0 && stock <= 0
-              const bajo = indiceStock >= 0 && stock > 0 && stock <= 5
+              const bajo = stockBajo(stock, fila[data.columns.indexOf('stock_minimo')])
               return (
                 <tr
                   key={filaIdx}
@@ -190,7 +190,7 @@ function TablaStock({ data }: { data: TableData }) {
                     agotado
                       ? 'Producto agotado'
                       : bajo
-                        ? 'Stock bajo: entre 1 y 5 unidades'
+                        ? 'Stock bajo: se alcanzó el mínimo de reposición'
                         : undefined
                   }
                 >
@@ -282,7 +282,7 @@ export function InventarioPage() {
           nombre: String(fila[iNombre] ?? ''),
           stock: Number(fila[iStock] ?? 0),
           unidad,
-          esGranel: Number(fila[iGranel] ?? 0) === 1 || esGranelUnidad(unidad),
+          esGranel: esProductoGranel(unidad, fila[iGranel]),
         }
       })
       .filter((producto) => producto.id > 0 && producto.nombre)
@@ -311,23 +311,9 @@ export function InventarioPage() {
     for (const fila of data.rows) {
       const stock = Number(fila[indice] ?? 0)
       if (stock <= 0) agotados += 1
-      else if (stock <= 5) bajo += 1
+      else if (stockBajo(stock, fila[data.columns.indexOf('stock_minimo')])) bajo += 1
     }
     return { bajo, agotados }
-  }, [data, tab])
-
-  // La consulta formatea existencias y precios antes de mostrarlos.
-  const datosConsulta = useMemo<TableData | null>(() => {
-    if (tab !== 'consulta' || !data) return data
-    const indiceUnidad = data.columns.indexOf('unidad_medida')
-    return {
-      ...data,
-      rows: data.rows.map((fila) =>
-        fila.map((valor, indice) =>
-          formatearCelda(data.columns[indice] ?? '', valor, String(fila[indiceUnidad] ?? '')),
-        ),
-      ),
-    }
   }, [data, tab])
 
   // Las vistas de inventario se refrescan 300 ms después de escribir.
@@ -562,7 +548,7 @@ export function InventarioPage() {
                 onChange={(evento) => setBorrador({ ...borrador, stock: evento.target.value })}
               >
                 <option value="ALL">Todos</option>
-                <option value="LOW">Stock bajo (1-5)</option>
+                <option value="LOW">Stock bajo</option>
                 <option value="OUT">Agotados (0)</option>
               </select>
             </label>
@@ -632,7 +618,7 @@ export function InventarioPage() {
           <div className="flex flex-wrap items-center gap-2 px-4 pt-3 text-xs sm:px-5" aria-live="polite">
             <span className="pill whitespace-nowrap bg-amber-50 text-amber-700">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              {resumenStock.bajo.toLocaleString('es-MX')} con stock bajo (1-5)
+              {resumenStock.bajo.toLocaleString('es-MX')} con stock bajo
             </span>
             <span className="pill whitespace-nowrap bg-rose-50 text-rose-700">
               <X className="h-3.5 w-3.5 shrink-0" />
@@ -667,7 +653,7 @@ export function InventarioPage() {
           tab === 'productos' ? (
             <TablaStock data={data} />
           ) : (
-            <DataTable data={datosConsulta ?? data} pageSize={12} />
+            <DataTable data={data} pageSize={12} />
           )
         ) : null}
       </SectionCard>

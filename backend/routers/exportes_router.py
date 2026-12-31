@@ -23,7 +23,7 @@ from openpyxl.drawing.image import Image as ExcelImage
 from openpyxl.styles import Alignment, Font, PatternFill
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
-from reportlab.lib.pagesizes import letter
+from reportlab.lib.pagesizes import landscape, legal, letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
@@ -110,13 +110,13 @@ def _escribir_resumen(
             val.value = texto_excel_seguro(valor)
             val.font = BODY_FONT
             val.alignment = (
-                RIGHT if es_dinero or isinstance(valor, (int, float)) else LEFT
+                RIGHT if es_dinero or isinstance(valor, (int, float, Decimal)) else LEFT
             )
             if es_dinero and val.value not in ("", None):
                 val.number_format = MONEDA
                 val.font = Font(name="Calibri", size=11, bold=True, color=MARINO)
             elif etiqueta == "Variación %":
-                val.value = valor / 100
+                val.value = valor / 100 if valor is not None else "Sin base de comparación"
                 val.number_format = "0.00%;[Red](0.00%);0.00%"
             ws.row_dimensions[fila].height = 20
             fila += 1
@@ -168,7 +168,7 @@ def _tablas(
     if tipo in {"corte", "reporte"}:
         tablas.append(("Corte", corte.get("cols", []), corte.get("rows", []), True))
     if datos.get("devoluciones_rows"):
-        tablas.append(("Devoluciones", datos["devoluciones_cols"], datos["devoluciones_rows"], False))
+        tablas.append(("Devoluciones", datos["devoluciones_cols"], datos["devoluciones_rows"], True))
     if tipo == "corte" and "historial_cols" in datos:
         tablas.append(
             (
@@ -180,12 +180,20 @@ def _tablas(
         )
     if tipo in {"ventas", "compras"} and "historial_cols" in datos:
         columnas, filas = datos["historial_cols"], datos["historial_rows"]
-        # Las vistas reservan Estado para la interfaz, actualmente siempre NULL.
+        ocultas = set()
+        # Algunos historiales usan un consecutivo distinto del folio de venta.
+        if "folio" in columnas and "_id_venta_real" in columnas:
+            folio, venta = columnas.index("folio"), columnas.index("_id_venta_real")
+            if all(fila[folio] == fila[venta] for fila in filas):
+                ocultas.add(folio)
         if "estado" in columnas:
             pos = columnas.index("estado")
             if all(fila[pos] is None for fila in filas):
-                columnas = [c for i, c in enumerate(columnas) if i != pos]
-                filas = [[v for i, v in enumerate(fila) if i != pos] for fila in filas]
+                ocultas.add(pos)
+        if ocultas:
+            visibles = [i for i in range(len(columnas)) if i not in ocultas]
+            columnas = [columnas[i] for i in visibles]
+            filas = [[fila[i] for i in visibles] for fila in filas]
         tablas.insert(0, (tipo.capitalize(), columnas, filas, True))
     return tablas
 
@@ -194,12 +202,14 @@ _GRAFICAS = {
     "ventas": "Top ventas",
     "compras": "Proveedores",
     "corte": "Corte",
-    "reporte": "Corte",
+    "reporte": "Comparativo",
 }
 _TITULOS = {
     "Top ventas": "Productos con mayores ventas · Top 10",
     "Proveedores": "Proveedores por importe · Top 5",
-    "Corte": "Ventas por método de pago",
+    "Corte": "Cobros netos por método de pago, sin crédito",
+    "Comparativo": "Operaciones del periodo",
+    "Ventas": "Ventas originales · los reembolsos por fecha están en Devoluciones",
     "Historial cortes": "Conteos de efectivo · acumulados del día",
     "Stock bajo": "Stock bajo y agotado · existencias actuales",
     "Sin movimiento": "Sin compras ni ventas en el periodo",
@@ -217,7 +227,7 @@ def _grafica_excel(resumen, ws, nombre, columnas, cantidad):
     grafica.add_data(Reference(ws, min_col=columna, min_row=2, max_row=cantidad + 1))
     grafica.set_categories(Reference(ws, min_col=1, min_row=2, max_row=cantidad + 1))
     grafica.series[0].graphicalProperties.solidFill = VERDE
-    grafica.y_axis.numFmt = '"$"#,##0'
+    grafica.y_axis.numFmt = '"$"#,##0.00'
     resumen.add_chart(grafica, "C5")
 
 
@@ -230,7 +240,7 @@ def _construir_workbook(
     _escribir_resumen(resumen, _titulo(tipo), desde, hasta, _bloques(tipo, datos))
     marca = leer_marca()
     periodo = f"{formatos.fecha_mx_segura(desde)} a {formatos.fecha_mx_segura(hasta)}"
-    preparar_hoja(resumen, marca.titulo, periodo)
+    preparar_hoja(resumen, marca.titulo, periodo, marca.pie_reporte)
     resumen.sheet_properties.tabColor = MARINO
     resumen.page_setup.fitToHeight = 1
     wb.properties.creator = marca.titulo
@@ -250,9 +260,12 @@ def _construir_workbook(
         resumen.column_dimensions["C"].width = 19
         resumen.add_image(imagen, "C1")
 
-    for indice, (nombre, columnas, filas, totales) in enumerate(_tablas(tipo, datos)):
+    tablas = _tablas(tipo, datos)
+    if tipo == "reporte":
+        tablas.append(("Comparativo", ["concepto", "monto"], _comparativo(datos), False))
+    for indice, (nombre, columnas, filas, totales) in enumerate(tablas):
         ws = wb.create_sheet(title=nombre[:31])
-        preparar_hoja(ws, marca.titulo, periodo)
+        preparar_hoja(ws, marca.titulo, periodo, marca.pie_reporte)
         escribir_detalle(
             ws, indice, columnas, filas_exportacion(columnas, filas), totales
         )
@@ -286,6 +299,8 @@ def _bloques(
             (
                 "Ventas",
                 [
+                    ("Ventas originales", ventas.get("bruto", ventas.get("total", 0)), True),
+                    ("Devoluciones y cancelaciones", ventas.get("devoluciones", 0), True),
                     ("Ventas netas", ventas.get("total", 0), True),
                     ("Transacciones", ventas.get("transacciones", 0), False),
                     ("Ticket promedio", ventas.get("ticket_promedio", 0), True),
@@ -294,7 +309,7 @@ def _bloques(
                         ventas.get("metodo_pago", "N/D"),
                         False,
                     ),
-                    ("Utilidad estimada", ventas.get("utilidad", 0), True),
+                    ("Utilidad bruta estimada", ventas.get("utilidad", 0), True),
                 ],
             )
         )
@@ -336,7 +351,7 @@ def _bloques(
             (
                 "Cobros por ventas",
                 [
-                    ("Ventas de todos los métodos", corte.get("total", 0), True),
+                    ("Cobros netos sin crédito", corte.get("total", 0), True),
                 ],
             )
         )
@@ -372,13 +387,10 @@ def _bloques(
             (
                 "Comparativo",
                 [
-                    ("Ventas del periodo anterior", anterior.get("total", 0), True),
+                    ("Cobros netos del periodo anterior", anterior.get("total", 0), True),
                     (
                         "Variación %",
-                        fechas.percent_change(
-                            float(corte.get("total", 0) or 0),
-                            float(anterior.get("total", 0) or 0),
-                        ),
+                        reportes.variacion_caja(corte, anterior),
                         False,
                     ),
                 ],
@@ -388,24 +400,7 @@ def _bloques(
 
 
 def _recoger_datos(tipo: str, desde: str, hasta: str) -> dict[str, Any]:
-    datos: dict[str, Any] = {}
-    if tipo in {"ventas", "reporte"}:
-        datos["sales"] = json_safe(reportes.fetch_sales_summary(desde, hasta))
-    if tipo in {"compras", "reporte"}:
-        datos["purchases"] = json_safe(reportes.fetch_purchase_summary(desde, hasta))
-    if tipo in {"inventario", "reporte"}:
-        datos["inventory"] = json_safe(reportes.fetch_inventory_summary(desde, hasta))
-    if tipo in {"corte", "reporte"}:
-        datos["cash"] = json_safe(reportes.fetch_cash_summary(desde, hasta))
-    if tipo == "reporte":
-        inicio = date.fromisoformat(desde)
-        fin = date.fromisoformat(hasta)
-        anterior_inicio, anterior_fin = fechas.previous_period_range(inicio, fin)
-        datos["cash_prev"] = json_safe(
-            reportes.fetch_cash_summary(
-                anterior_inicio.isoformat(), anterior_fin.isoformat()
-            )
-        )
+    datos = json_safe(reportes.datos_reporte(desde, hasta, tipo))
     if tipo in {"ventas", "compras"}:
         registros = (
             historial.fetch_sales_history(desde, hasta)
@@ -581,7 +576,7 @@ def _dibujar_cabecera(
     canvas: Any, doc: Any, logo: ImageReader | None, fecha: str, nombre: str
 ) -> None:
     """Banda oscura con logo, nombre de la tienda y fecha de generación."""
-    ancho, alto = letter
+    ancho, alto = doc.pagesize
     canvas.saveState()
     canvas.setFillColor(colors.HexColor("#15314B"))
     canvas.rect(0, alto - 30 * mm, ancho, 30 * mm, fill=1, stroke=0)
@@ -617,8 +612,8 @@ def _dibujar_cabecera(
     canvas.restoreState()
 
 
-def _dibujar_pie(canvas: Any, doc: Any, titulo: str, fecha: str) -> None:
-    ancho, _ = letter
+def _dibujar_pie(canvas: Any, doc: Any, titulo: str, fecha: str, pie: str = "") -> None:
+    ancho, _ = doc.pagesize
     canvas.saveState()
     canvas.setStrokeColor(colors.HexColor("#DDDDDD"))
     canvas.setLineWidth(0.5)
@@ -626,11 +621,15 @@ def _dibujar_pie(canvas: Any, doc: Any, titulo: str, fecha: str) -> None:
     canvas.setFillColor(colors.HexColor("#546678"))
     canvas.setFont("Helvetica", 8)
     canvas.drawString(18 * mm, 10 * mm, f"{titulo} - {fecha}")
+    if pie:
+        canvas.drawString(18 * mm, 6 * mm, pie)
     canvas.drawRightString(ancho - 18 * mm, 10 * mm, f"Página {doc.page}")
     canvas.restoreState()
 
 
-ANCHO_PDF = letter[0] - 36 * mm - 12  # márgenes y relleno del marco
+MARGENES_PDF = 36 * mm + 12  # márgenes y relleno del marco
+ANCHO_PDF = letter[0] - MARGENES_PDF
+PAGINAS = (letter, landscape(letter), landscape(legal))
 
 
 class _Barras(Flowable):
@@ -650,7 +649,10 @@ class _Barras(Flowable):
         c.setFillColor(colors.HexColor("#15314B"))
         c.setFont("Helvetica-Bold", 10)
         c.drawString(10, self.height - 15, self.titulo)
-        maximo = max(abs(valor) for _, valor in self.valores) or 1
+        minimo = min(0, *(valor for _, valor in self.valores))
+        maximo = max(0, *(valor for _, valor in self.valores))
+        escala = (self.width - 245) / (maximo - minimo or 1)
+        origen = 130 - minimo * escala
         for i, (etiqueta, valor) in enumerate(self.valores):
             y = self.height - 32 - i * 17
             c.setFont("Helvetica", 8.5)
@@ -658,59 +660,62 @@ class _Barras(Flowable):
             c.drawString(10, y, etiqueta)
             c.drawRightString(self.width - 10, y, _dinero(valor))
             c.setFillColor(colors.HexColor("#096960" if i == 0 else "#39649B"))
-            ancho = (self.width - 245) * abs(valor) / maximo
+            ancho = valor * escala
             if valor < 0:
                 c.setFillColor(colors.HexColor("#AE3646"))
-            c.rect(130, y, ancho, 7, fill=1, stroke=0)
+            c.rect(origen, y, ancho, 7, fill=1, stroke=0)
+
+
+def _comparativo(datos):
+    return [
+        ("Ventas netas", datos.get("sales", {}).get("total", 0)),
+        ("Compras", datos.get("purchases", {}).get("total", 0)),
+        ("Utilidad bruta", datos.get("sales", {}).get("utilidad", 0)),
+    ]
 
 
 def _barras_resumen(tipo, datos):
     if tipo == "reporte":
-        return _Barras(
-            "Operaciones del periodo",
-            [
-                ("Ventas", datos.get("sales", {}).get("total", 0)),
-                ("Compras", datos.get("purchases", {}).get("total", 0)),
-            ],
-        )
+        return _Barras(_TITULOS["Comparativo"], _comparativo(datos))
     if tipo == "corte":
         filas = datos.get("cash", {}).get("rows", [])
         if filas and len(filas) <= 6:
             return _Barras(
-                "Distribución de las ventas",
+                _TITULOS["Corte"],
                 [(str(m or "Sin método")[:20], float(v)) for m, v in filas],
             )
     return None
 
 
-def _anchos(
-    headers: Sequence[str], filas: Sequence[Sequence[Any]], disponible: float
-) -> list[float]:
-    """Reservar espacio para las palabras de cada título antes de repartir el resto."""
-    minimos = []
-    pesos = []
-    for i, nombre in enumerate(headers):
-        palabras = nombre.split() + (["Totales"] if i == 0 else [])
-        minimo = max(stringWidth(p, "Helvetica-Bold", 8) for p in palabras) + 11
-        if nombre == "Fecha":
-            minimo = 76
-        elif nombre == "Método de pago":
-            minimo = stringWidth("TRANSFERENCIA", "Helvetica", 8) + 12
-        elif nombre in {"Folio de venta", "Folio de compra"}:
-            minimo = 48
-        elif nombre.startswith("Total") or nombre in {
-            "Monto",
-            "Diferencia",
-            "Precio venta",
-        }:
-            minimo = 68
-        minimos.append(minimo)
-        largo = max((len(str(fila[i] or "")) for fila in filas), default=1)
-        pesos.append(max(1, min(40, largo) - int(minimo / 5)))
-    sobrante = disponible - sum(minimos)
-    if sobrante < 0:
-        return [ancho * disponible / sum(minimos) for ancho in minimos]
-    return [ancho + sobrante * peso / sum(pesos) for ancho, peso in zip(minimos, pesos)]
+def _pagina(ancho: float):
+    return next((p for p in PAGINAS if ancho <= p[0] - MARGENES_PDF + 0.01), PAGINAS[-1])
+
+
+def _anchos(filas, dinero_cols):
+    """Medir las celdas ya formateadas, incluidos los totales en negrita."""
+    minimos, pesos = [], []
+    for i, columna in enumerate(zip(*filas), 1):
+        minimo = 0
+        preferido = 0
+        for celda in columna:
+            if not celda:
+                continue
+            texto = celda.getPlainText()
+            fuente, tamano = celda.style.fontName, celda.style.fontSize
+            ancho = stringWidth(texto, fuente, tamano)
+            palabra = max((stringWidth(p, fuente, tamano) for p in texto.split()), default=0)
+            # Las referencias y cadenas largas pueden continuar en otra línea.
+            minimo = max(minimo, palabra if i in dinero_cols else min(palabra, 92))
+            preferido = max(preferido, min(ancho, 180))
+        minimos.append(minimo + 10)
+        pesos.append(max(1, preferido - minimo))
+    disponible = _pagina(sum(minimos))[0] - MARGENES_PDF
+    extra = disponible - sum(minimos)
+    if extra < 0:
+        flexibles = sum(w for i, w in enumerate(minimos, 1) if i not in dinero_cols)
+        return [w if i in dinero_cols else w * (1 + extra / flexibles)
+                for i, w in enumerate(minimos, 1)]
+    return [w + extra * peso / sum(pesos) for w, peso in zip(minimos, pesos)]
 
 
 def _tabla_resumen_pdf(
@@ -722,7 +727,7 @@ def _tabla_resumen_pdf(
         datos = [[Paragraph(_escape_xml(nombre), estilos["bloque"]), ""]]
         for etiqueta, valor, es_dinero in filas:
             texto = (
-                f"{valor:.2f} %"
+                (f"{valor:.2f} %" if valor is not None else "Sin base de comparación")
                 if etiqueta == "Variación %"
                 else _texto_celda(valor, False, es_dinero)
             )
@@ -772,8 +777,6 @@ def _tabla_detalle_pdf(
     dinero_cols = {i for i, campo in enumerate(headers, 1) if campo in IMPORTES}
     fecha_cols = {i for i, campo in enumerate(headers, 1) if campo == "fecha"}
     headers = formatos.pretty_cols(list(headers))
-    disponible = ANCHO_PDF
-    anchos = _anchos(headers, filas, disponible)
 
     datos = [
         [Paragraph(_escape_xml(titulo), estilos["seccion"])]
@@ -787,7 +790,7 @@ def _tabla_detalle_pdf(
             texto = _texto_celda(valor, indice in fecha_cols, indice in dinero_cols)
             estilo = (
                 "numero"
-                if isinstance(valor, (int, float)) and not isinstance(valor, bool)
+                if isinstance(valor, (int, float, Decimal)) and not isinstance(valor, bool)
                 else "celda"
             )
             celdas.append(Paragraph(_escape_xml(texto), estilos[estilo]))
@@ -809,6 +812,7 @@ def _tabla_detalle_pdf(
             )
         datos.append(fila_total)
 
+    anchos = _anchos(datos[1:], dinero_cols)
     tabla = PdfTable(datos, colWidths=anchos, repeatRows=2, hAlign="LEFT")
     estilo = [
         ("SPAN", (0, 0), (-1, 0)),
@@ -837,27 +841,32 @@ def _tabla_detalle_pdf(
     return tabla
 
 
+def _renderizar_pdf(titulo: str, fecha: str, historia: list[Any], *, periodo: str = "") -> bytes:
+    """La marca y las medidas se resuelven una vez por documento."""
+    marca = leer_marca()
+    logo = _logo_reader(marca.logo("secundario"))
+    buffer = io.BytesIO()
+    ancho = max((e.minWidth() for e in historia if isinstance(e, PdfTable)), default=0)
+    documento = SimpleDocTemplate(
+        buffer, pagesize=_pagina(ancho), leftMargin=18 * mm, rightMargin=18 * mm,
+        topMargin=34 * mm, bottomMargin=20 * mm,
+        title=f"{titulo} - {marca.titulo}" if periodo else titulo,
+        author=marca.titulo, subject=periodo,
+    )
+
+    def dibujar(canvas: Any, doc: Any) -> None:
+        _dibujar_cabecera(canvas, doc, logo, fecha, marca.titulo)
+        _dibujar_pie(canvas, doc, titulo, fecha, marca.pie_reporte)
+
+    documento.build(historia, onFirstPage=dibujar, onLaterPages=dibujar)
+    return buffer.getvalue()
+
+
 def _pdf_bytes(tipo: str, datos: dict[str, Any], desde: str, hasta: str) -> bytes:
     """Genera el PDF profesional con reportlab: funciona sin sesión gráfica."""
     titulo = _titulo(tipo)
     fecha = fechas.get_cdmx_now().strftime("%d/%m/%Y")
-    marca = leer_marca()
-    logo = _logo_reader(marca.logo("secundario"))
     estilos = _estilos_pdf()
-
-    buffer = io.BytesIO()
-    documento = SimpleDocTemplate(
-        buffer,
-        pagesize=letter,
-        leftMargin=18 * mm,
-        rightMargin=18 * mm,
-        topMargin=34 * mm,
-        bottomMargin=20 * mm,
-        title=f"{titulo} - {marca.titulo}",
-        author=marca.titulo,
-        subject=f"Periodo {formatos.fecha_mx_segura(desde)} a {formatos.fecha_mx_segura(hasta)}",
-    )
-
     historia: list[Any] = [
         Paragraph(_escape_xml(titulo), estilos["titulo"]),
         Paragraph(
@@ -888,12 +897,8 @@ def _pdf_bytes(tipo: str, datos: dict[str, Any], desde: str, hasta: str) -> byte
             Paragraph("Sin datos de detalle para el periodo.", estilos["nota"])
         )
 
-    def dibujar(canvas: Any, doc: Any) -> None:
-        _dibujar_cabecera(canvas, doc, logo, fecha, marca.titulo)
-        _dibujar_pie(canvas, doc, titulo, fecha)
-
-    documento.build(historia, onFirstPage=dibujar, onLaterPages=dibujar)
-    return buffer.getvalue()
+    periodo = f"Periodo {formatos.fecha_mx_segura(desde)} a {formatos.fecha_mx_segura(hasta)}"
+    return _renderizar_pdf(titulo, fecha, historia, periodo=periodo)
 
 
 def _respuesta(contenido: bytes, nombre: str, media_type: str) -> StreamingResponse:
@@ -919,27 +924,23 @@ def catalogo_clientes(_user: Annotated[dict[str, Any], Depends(require_admin)]) 
     """, (fecha.date(),))
     if not filas:
         raise HTTPException(409, "No hay productos disponibles con precio de venta.")
-    marca = leer_marca()
-    logo = _logo_reader(marca.logo("secundario"))
-    estilos = _estilos_pdf()
-    buffer = io.BytesIO()
-    titulo = "Catálogo de productos"
-    documento = SimpleDocTemplate(
-        buffer, pagesize=letter, leftMargin=18*mm, rightMargin=18*mm, topMargin=34*mm,
-        bottomMargin=20*mm, title=titulo, author=marca.titulo,
+    return documento_tabular(
+        "Catálogo de productos", fecha, "Catalogo-" + fecha.strftime("%Y-%m-%d") + ".pdf",
+        "Precios de lista en MXN. Confirma disponibilidad y promociones al hacer tu pedido.",
+        "Productos disponibles en Matriz", ["categoria", "producto", "unidad", "precio_venta"], [list(f) for f in filas],
     )
-    def dibujar(canvas, doc):
-        _dibujar_cabecera(canvas, doc, logo, fecha.strftime("%d/%m/%Y"), marca.titulo)
-        _dibujar_pie(canvas, doc, titulo, fecha.strftime("%d/%m/%Y"))
 
-    documento.build([
-        Paragraph(titulo, estilos["titulo"]),
-        Paragraph("Precios de lista en MXN. Confirma disponibilidad y promociones al hacer tu pedido.", estilos["subtitulo"]),
+
+def documento_tabular(titulo, fecha, archivo, descripcion, seccion, columnas, filas):
+    estilos = _estilos_pdf()
+    historia = [
+        Paragraph(_escape_xml(titulo), estilos["titulo"]),
+        Paragraph(_escape_xml(descripcion), estilos["subtitulo"]),
         Spacer(1, 9),
-        _tabla_detalle_pdf("Productos disponibles en Matriz", ["categoria", "producto", "unidad", "precio_venta"],
-                           [list(f) for f in filas], False, estilos),
-    ], onFirstPage=dibujar, onLaterPages=dibujar)
-    return _respuesta(buffer.getvalue(), "Catalogo-" + fecha.strftime("%Y-%m-%d") + ".pdf", "application/pdf")
+        _tabla_detalle_pdf(seccion, columnas, filas, False, estilos),
+    ]
+    pdf = _renderizar_pdf(titulo, fecha.strftime("%d/%m/%Y"), historia)
+    return _respuesta(pdf, archivo, "application/pdf")
 
 
 @router.get("/{tipo}")
@@ -969,7 +970,7 @@ def exportar(
             "inventario": "puede_ver_stock",
         }[tipo]
         require_permission(permiso)(_user)
-    inicio, fin = rango_fechas(desde, hasta)
+    inicio, fin = rango_fechas(desde, hasta, completo=True, comparar=tipo == "reporte")
     datos = _recoger_datos(tipo, inicio, fin)
     fecha = fechas.get_cdmx_now().strftime("%d-%m-%Y")
 

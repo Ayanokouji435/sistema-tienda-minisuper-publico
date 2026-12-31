@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from fastapi import HTTPException
+
 from . import db, sql_comun
 from .db import advance_to_resultset, sql_cursor
 
@@ -20,6 +22,13 @@ INSERT_PRODUCTO_SQL = """
     )
     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 """
+
+
+def validar_precio(precio, unidad):
+    """El catálogo cotiza por kilogramo y la caja registra el precio por gramo o pieza."""
+    limite = 1_000_000_000 if unidad == "granel" else 1_000_000
+    if precio is None or not 0 < precio < limite:
+        raise HTTPException(422, "El precio de venta debe ser positivo y caber en el precio unitario de la caja.")
 
 
 def insertar_producto(vals: dict[str, Any]) -> int:

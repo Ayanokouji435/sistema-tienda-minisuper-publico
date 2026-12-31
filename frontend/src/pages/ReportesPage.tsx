@@ -17,6 +17,7 @@ import { DataTable } from '../components/ui/DataTable'
 import { TicketHistorial } from '../components/ReceiptPrint'
 import { haceDias, hoy } from '../utils/fechas'
 import { KpiCard } from '../components/ui/KpiCard'
+import { Analisis } from '../components/Analisis'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { CellValue, TableData } from '../types'
@@ -49,6 +50,8 @@ interface Comparativo {
   hasta_mx: string
   etiqueta: string
   ventas: {
+    bruto: number
+    devoluciones: number
     total: number
     transacciones: number
     ticket_promedio: number
@@ -73,7 +76,7 @@ interface Comparativo {
   utilidad: number
   corte_actual: { cols: string[]; rows: CellValue[][]; total: number }
   corte_anterior: { cols: string[]; rows: CellValue[][]; total: number }
-  variacion_pct: number
+  variacion_pct: number | null
   resumen?: string
 }
 
@@ -116,9 +119,9 @@ export function ReportesPage() {
     { nombre: 'Ventas', valor: datos.ventas.total, color: '#1a73e8' },
     { nombre: 'Compras', valor: datos.compras.total, color: '#ea4335' },
     // La utilidad se pinta en verde si es positiva y en rojo si no.
-    { nombre: 'Utilidad', valor: datos.utilidad, color: datos.utilidad >= 0 ? '#34a853' : '#ea4335' },
+    { nombre: 'Utilidad bruta', valor: datos.utilidad, color: datos.utilidad >= 0 ? '#34a853' : '#ea4335' },
   ]
-  const sinDatos = datos.ventas.total === 0 && datos.compras.total === 0
+  const sinDatos = grafica.every(d => d.valor === 0) && !datos.ventas.transacciones && !datos.compras.ordenes
 
   return (
     <>
@@ -188,23 +191,23 @@ export function ReportesPage() {
           pie={`${numero(datos.compras.ordenes)} órdenes registradas`}
         />
         <KpiCard
-          titulo="Utilidad estimada"
+          titulo="Utilidad bruta estimada"
           valor={dinero(datos.utilidad)}
           icono={FileSpreadsheet}
           tono="emerald"
           pie={`Pago más usado: ${datos.ventas.metodo_pago}`}
         />
         <KpiCard
-          titulo="Corte vs periodo anterior"
+          titulo="Cobros netos sin crédito"
           valor={dinero(datos.corte_actual.total)}
           icono={Printer}
           tono="sky"
-          cambio={datos.variacion_pct}
-          pie={`Anterior ${dinero(datos.corte_anterior.total)} · ${porcentaje(datos.variacion_pct)}`}
+          pie={`Anterior ${dinero(datos.corte_anterior.total)} · ${datos.variacion_pct == null ? 'Sin base de comparación' : porcentaje(datos.variacion_pct)}`}
         />
       </div>
 
-      <SectionCard titulo="Ventas vs Compras" subtitulo={`Utilidad estimada del periodo · ${datos.etiqueta}`}>
+      <Analisis desde={datos.desde} hasta={datos.hasta} />
+      <SectionCard titulo="Ventas vs Compras" subtitulo={`Utilidad bruta: ventas netas menos costo de ventas · ${datos.etiqueta}`}>
         {sinDatos ? (
           <p className="px-5 py-16 text-center text-sm text-slate-400">
             Sin datos para el periodo seleccionado
@@ -234,7 +237,7 @@ export function ReportesPage() {
         <SectionCard titulo="Top ventas del periodo" subtitulo="10 productos con mayor importe vendido">
           <DataTable data={aTabla(datos.ventas.top_cols, datos.ventas.top_rows)} pageSize={6} />
         </SectionCard>
-        <SectionCard titulo="Productos con stock bajo" subtitulo="Reposición recomendada">
+        <SectionCard titulo="Stock bajo y agotado" subtitulo="Existencias actuales">
           <DataTable data={aTabla(datos.inventario.low_cols, datos.inventario.low_rows)} pageSize={6} />
         </SectionCard>
       </div>
@@ -244,7 +247,7 @@ export function ReportesPage() {
       </SectionCard>
 
       {historial.data && (
-        <SectionCard titulo="Historial de ventas" subtitulo="Haz clic en una fila para ver el detalle">
+        <SectionCard titulo="Historial de ventas" subtitulo={`Originales ${dinero(datos.ventas.bruto)} · Devoluciones y cancelaciones del periodo ${dinero(datos.ventas.devoluciones)} · Neto ${dinero(datos.ventas.total)}`}>
           <DataTable
             data={historial.data}
             onRowClick={(fila) => {

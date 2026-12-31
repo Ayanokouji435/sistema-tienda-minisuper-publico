@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from uuid import UUID
 from typing import Annotated, Any
 
@@ -12,15 +13,16 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, field_validator
 
 from .. import carritos, cobros, db, fechas, formatos, lotes, operaciones, ordenes, tickets, turnos, sql_comun
-from ..auth import Administrador, require_any_permission, require_permission
+from ..auth import Administrador, Cajero, Comprador, require_any_permission, require_permission
 from ..autorizaciones import Descuento, autorizar, confirmar_dueno
 from .. import fidelidad
+from . import pedidos_router as pedidos, exportes_router as exportes
 from ..bootstrap import estado_granel
 from ..errors import mensaje_bd_seguro
 from ..permisos import PRECIO_LIBRE
-from ..productos import categoria_general, insertar_producto
+from ..productos import categoria_general, insertar_producto, validar_precio
 from ..promociones import mejor_promocion
-from ..utils import numero_finito, json_safe, ocultar_columnas, table_payload
+from ..utils import centavos, numero_finito, json_safe, tabla_productos, table_payload
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +32,10 @@ PRODUCTOS_CARRITO_SQL = f"""
     SELECT p.id_producto AS id, p.nombre, p.precio_venta,
            CASE WHEN p.stock > salidas.cantidad THEN p.stock - salidas.cantidad ELSE 0 END AS stock,
            p.precio_compra, p.costo_promedio,
-           p.unidad_medida, p.codigo_barras, p.marca,
+           p.unidad_medida, p.codigo_barras, p.marca, t.paquete, t.caja, t.minimo, t.mayoreo,
            CASE WHEN LOWER(LTRIM(RTRIM(p.unidad_medida)))='granel' THEN 1 ELSE 0 END AS es_granel
     FROM dbo.producto p
+    LEFT JOIN dbo.tarifa_venta t ON t.id_producto=p.id_producto
     LEFT JOIN ({lotes.RESERVAS_SQL}) r ON r.id_producto=p.id_producto
     CROSS APPLY (SELECT ISNULL(r.reservado,0) + ISNULL((SELECT SUM(l.saldo) FROM dbo.lote_producto l
                  WHERE l.id_producto=p.id_producto AND l.caducidad<?),0) AS cantidad) salidas
@@ -52,7 +55,7 @@ _PROMO_VACIA: dict[str, Any] = {
 def _cantidad_entera(value: Any) -> int:
     mensaje = "La cantidad debe ser un entero positivo."
     numero = numero_finito(value, mensaje)
-    if numero != numero.to_integral_value() or numero <= 0:
+    if numero != numero.to_integral_value() or not 0 < numero <= 2147483647:
         raise ValueError(mensaje)
     return int(numero)
 
@@ -96,7 +99,12 @@ class VentaCreateRequest(BaseModel):
     @field_validator("pago_recibido", mode="before")
     @classmethod
     def _validar_pago(cls, value: Any) -> float | None:
-        return None if value is None else _importe_finito(value)
+        if value is None:
+            return None
+        pago = numero_finito(value, "El pago no es válido.")
+        if pago < 0 or pago >= 10_000_000_000 or pago != pago.quantize(Decimal("0.01")):
+            raise ValueError("El pago debe estar dentro del límite de caja y tener como máximo dos decimales.")
+        return float(pago)
 
 
 TIPOS_UNIDAD_COMPRA = frozenset(
@@ -143,6 +151,9 @@ class CompraCreateRequest(BaseModel):
     a_credito: bool = Field(default=False, strict=True)
     numero_factura: str | None = Field(default=None, max_length=MAX_LONGITUD_FACTURA)
     detalle: list[DetalleCompraItem]
+    crear_pedido: UUID | None = None
+    recepcion: pedidos.Recepcion | None = None
+    factura_xml: str | None = Field(default=None, max_length=2666668)
 
 
 def _error_sql(exc: Exception, operacion: str) -> HTTPException:
@@ -177,36 +188,44 @@ def _exigir_granel_migrado(unidad_medida: str | None) -> None:
         )
 
 
-def _precio_db(precio_ui: Any, unidad_medida: str | None) -> Decimal:
-    """Convierte $/kg o $/pieza de la UI al precio unitario de la BD (6 decimales)."""
-    _exigir_granel_migrado(unidad_medida)
-    valor = _decimal_finito(precio_ui, "El precio")
+def _validar_producto(id_producto: int) -> None:
+    if id_producto <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="id_producto no válido.")
+
+
+def _precio_positivo(precio: Any) -> Decimal:
+    valor = _decimal_finito(precio, "El precio")
     if valor <= 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="El precio debe ser mayor a 0."
         )
-    en_db = valor / Decimal(1000) if formatos.is_granel_unit(unidad_medida) else valor
-    en_db = en_db.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
-    if en_db <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El precio es demasiado pequeño para representarlo en la base de datos.",
-        )
-    return en_db
-
-
-def _catalogo_ui(precio_db: Any, unidad_medida: str | None) -> Decimal:
-    """Convierte el precio de catálogo a las unidades que captura la UI.
-
-    En granel el esquema histórico guarda $/gramo (p. ej. 0.08), pero algunas
-    instalaciones y los datos de prueba usan directamente $/kg (80). Un valor
-    menor a 1 se interpreta como $/gramo; uno mayor o igual a 1, como $/kg.
-    """
-    _exigir_granel_migrado(unidad_medida)
-    valor = _decimal_finito(precio_db, "El precio de catálogo")
-    if formatos.is_granel_unit(unidad_medida) and valor < Decimal(1):
-        return valor * Decimal(1000)
     return valor
+
+
+def _precio_db(precio_ui: Decimal, unidad_medida: str | None) -> Decimal:
+    """El catálogo cotiza por kilo y el detalle se guarda por gramo."""
+    _exigir_granel_migrado(unidad_medida)
+    return operaciones.precio_unitario(operaciones.base_linea(1, unidad_medida, precio_ui))
+
+
+def _partida_venta(cur, producto, cantidad, precio, unidad):
+    precio_db = _precio_db(precio, unidad)
+    subtotal = centavos(precio_db * cantidad)
+    if subtotal >= 10_000_000_000:
+        raise HTTPException(422, "El subtotal supera el límite de la caja.")
+    if subtotal <= 0:
+        raise HTTPException(422, "El importe de la partida redondea a cero. Aumenta la cantidad.")
+    promo = _mejor_promocion(cur, producto, cantidad, precio, unidad)
+    descuento = promo["descuento_aplicado"] if promo else Decimal(0)
+    importe = operaciones.total_linea(cantidad, unidad, precio, descuento)
+    operaciones.validar_importe(cantidad, precio_db, importe, descuento)
+    return precio_db, promo, descuento, importe
+
+
+def _acumular(total: Decimal, importe: Decimal) -> Decimal:
+    if total + importe >= 10_000_000_000:
+        raise HTTPException(422, "El total supera el límite de la caja.")
+    return total + importe
 
 
 def _producto_para_operacion(
@@ -262,12 +281,10 @@ def productos_para_carrito(
         cols, rows = db.fetchall(PRODUCTOS_CARRITO_SQL, (fechas.get_cdmx_now_naive().date(),))
     except Exception as exc:
         raise _error_sql(exc, "listar los productos") from exc
-    tabla = table_payload(cols, rows)
-    if str(_user.get("rol", "")).upper() != "DUENO":
-        # El costo sólo se usa para sugerir el precio de compra; los cajeros no
-        # deben recibirlo aunque el endpoint alimente también el carrito de ventas.
-        tabla = ocultar_columnas(tabla, {"precio_compra", "costo_promedio"})
-    return tabla
+    # El carrito necesita las existencias; solo el dueño recibe los costos.
+    return tabla_productos(
+        cols, rows, ver_costos=str(_user.get("rol", "")).upper() == "DUENO", ver_stock=True,
+    )
 
 
 @router.get("/api/ventas/promociones-activas")
@@ -286,26 +303,17 @@ def promociones_activas(
     resto). Si no se envía, se toma del catálogo para que el servidor siga
     siendo la fuente autoritativa.
     """
-    if cantidad <= 0:
+    if not 0 < cantidad <= 2147483647:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="La cantidad debe ser mayor a 0."
+            status_code=status.HTTP_400_BAD_REQUEST, detail="La cantidad está fuera del intervalo admitido."
         )
 
     with db.sql_cursor() as cur:
         precio_db, unidad_db, _ = _producto_para_operacion(
             cur, id_producto, status.HTTP_404_NOT_FOUND
         )
-        unidad_final = unidad_db
-        if precio is None:
-            precio_final = _catalogo_ui(precio_db, unidad_final)
-        else:
-            precio_final = _decimal_finito(precio, "El precio")
-            if precio_final <= 0:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST, detail="El precio debe ser mayor a 0."
-                )
-
-        promo = _mejor_promocion(cur, id_producto, cantidad, precio_final, unidad_final)
+        precio_final = precio_db if precio is None else _precio_positivo(precio)
+        _, promo, _, _ = _partida_venta(cur, id_producto, cantidad, precio_final, unidad_db)
         respuesta = _dato_promocion(promo)
         respuesta["hay_promocion"] = promo is not None
         return respuesta
@@ -327,7 +335,7 @@ def clientes_opciones(
 
 @router.get("/api/compras/proveedores-opciones")
 def proveedores_opciones(
-    _user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_compras"))],
+    _user: Comprador,
 ) -> dict[str, Any]:
     """Proveedores activos para el selector de compras."""
     try:
@@ -341,7 +349,7 @@ METODOS_PAGO = frozenset({"EFECTIVO", "TARJETA", "TRANSFERENCIA", "CREDITO"})
 
 
 @router.get("/api/ventas/monedero/{cliente}")
-def monedero(cliente: int, user: Annotated[dict, Depends(require_permission("puede_crear_ventas"))]):
+def monedero(cliente: int, user: Cajero):
     fila = db.fetchone("SELECT porcentaje,saldo FROM dbo.v_monedero WHERE id_cliente=?", (cliente,))
     return {"saldo": fila[1], "porcentaje": float(fila[0])} if fila else {"saldo": 0, "porcentaje": 0}
 
@@ -349,16 +357,13 @@ def monedero(cliente: int, user: Annotated[dict, Depends(require_permission("pue
 @router.get("/api/ventas/cobros")
 def opciones_cobro(
     response: Response,
-    _user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_ventas"))],
+    _user: Cajero,
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
     with db.sql_cursor() as cur:
         datos = cobros.leer(cur)
         previo = turnos.ultimo(cur, _user["id_empleado"])
     return {**cobros.para_caja(datos), "turno_cerrado": bool(previo and previo.cierre)}
-
-
-Cajero = Annotated[dict[str, Any], Depends(require_permission("puede_crear_ventas"))]
 
 
 @router.get("/api/ventas/suspendidas")
@@ -369,6 +374,58 @@ def suspendidas(user: Cajero):
 @router.post("/api/ventas/suspendidas")
 def suspender(datos: carritos.Borrador, user: Cajero):
     return carritos.guardar(datos, user["id_empleado"])
+
+
+class Cotizacion(carritos.Borrador):
+    total: Decimal = Field(gt=0, decimal_places=2, max_digits=14)
+
+
+def calcular_cotizacion(cur, datos, *, reservar=False):
+    filas = []
+    if len({p.id_producto for p in datos.detalle}) != len(datos.detalle):
+        raise HTTPException(422, "Hay productos repetidos.")
+    total = Decimal(0)
+    for p in sorted(datos.detalle, key=lambda x: x.id_producto):
+        precio, unidad, stock = _producto_para_operacion(cur, p.id_producto, 409)
+        if reservar and p.cantidad > lotes.disponible(cur, p.id_producto, stock):
+            raise HTTPException(409, f"Existencias insuficientes para apartar el producto #{p.id_producto}.")
+        precio_db, promo, descuento, importe = _partida_venta(cur, p.id_producto, p.cantidad, precio, unidad)
+        nombre = cur.execute("SELECT nombre FROM dbo.producto WHERE id_producto=?", p.id_producto).fetchval()
+        granel = formatos.is_granel_unit(unidad)
+        if reservar:
+            filas.append(dict(id_producto=p.id_producto, nombre=nombre, unidad=unidad, cantidad=p.cantidad,
+                              precio=float(precio_db), descuento_aplicado=float(descuento),
+                              id_promocion=promo.get("id_promocion") if promo else None))
+        else:
+            filas.append([nombre, "kg" if granel else "pieza", p.cantidad / 1000 if granel else p.cantidad,
+                          float(precio), float(descuento), float(importe)])
+        total = _acumular(total, importe)
+    if total != datos.total:
+        raise HTTPException(409, "La cotización requiere precios vigentes de catálogo y promociones, sin ajustes manuales.")
+    return {"total": float(total), "filas": filas}
+
+
+@router.post("/api/ventas/cotizaciones")
+def cotizacion(datos: Cotizacion, user: Cajero):
+    return carritos.guardar(datos, user["id_empleado"], cotizar=calcular_cotizacion)
+
+
+@router.get("/api/ventas/cotizaciones/{folio}")
+def pdf_cotizacion(folio: UUID, user: Cajero):
+    fila = db.fetchone(
+        "SELECT s.fecha,c.nombre,s.cotizacion FROM dbo.carrito_suspendido s "
+        "LEFT JOIN dbo.cliente c ON c.id_cliente=s.cliente WHERE s.id=? AND s.empleado=?",
+        (str(folio), user["id_empleado"]),
+    )
+    if not fila or not fila[2]:
+        raise HTTPException(404, "Cotización no encontrada.")
+    datos = json.loads(fila[2])
+    return exportes.documento_tabular(
+        "Cotización " + folio.hex[:8].upper(), fila[0], "Cotizacion-" + folio.hex[:8] + ".pdf",
+        f"{fila[1] or 'Público general'} · Total MXN ${datos['total']:,.2f}. "
+        "Sujeto a disponibilidad y precios vigentes al confirmar la venta. No acredita un pago.",
+        "Detalle de la cotización", ["producto","unidad","cantidad","precio_venta","descuento","total"], datos["filas"],
+    )
 
 
 @router.post("/api/ventas/suspendidas/descartar")
@@ -464,7 +521,7 @@ def verificar_cobro(orden: str, user: Cajero, mostrar_qr: bool = False, id_point
 @router.post("/api/ventas")
 def crear_venta(
     request: VentaCreateRequest,
-    user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_ventas"))],
+    user: Cajero,
 ) -> dict[str, Any]:
     """Valida el carrito y el pago; guarda venta y pago en una sola transacción."""
     return _procesar_venta(request, user)
@@ -529,15 +586,8 @@ def _procesar_venta(request, user, *, cotizar=False):
     # Agrupa por producto: stock y promoción se evalúan sobre el total, no por partida.
     agrupado: dict[int, dict[str, Any]] = {}
     for item in request.detalle:
-        if item.id_producto <= 0:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="id_producto no válido."
-            )
-        precio_ui = _decimal_finito(item.precio, "El precio")
-        if precio_ui <= 0:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="El precio debe ser mayor a 0."
-            )
+        _validar_producto(item.id_producto)
+        precio_ui = _precio_positivo(item.precio)
         actual = agrupado.get(item.id_producto)
         if actual is None:
             agrupado[item.id_producto] = {"cantidad": item.cantidad, "precio_ui": precio_ui}
@@ -548,6 +598,8 @@ def _procesar_venta(request, user, *, cotizar=False):
                     detail=f"El producto {item.id_producto} viene con precios distintos en la misma venta.",
                 )
             actual["cantidad"] += item.cantidad
+            if actual["cantidad"] > 2147483647:
+                raise HTTPException(422, "La cantidad supera el límite de existencias.")
 
     try:
         with db.sql_cursor(commit=True) as cur:
@@ -558,10 +610,9 @@ def _procesar_venta(request, user, *, cotizar=False):
 
             for id_producto in sorted(agrupado):
                 datos = agrupado[id_producto]
-                precio_catalogo_db, unidad_medida, stock_db = _producto_para_operacion(
+                precio_catalogo_ui, unidad_medida, stock_db = _producto_para_operacion(
                     cur, id_producto, status.HTTP_400_BAD_REQUEST
                 )
-                precio_catalogo_ui = _catalogo_ui(precio_catalogo_db, unidad_medida)
                 precio_ui = datos["precio_ui"]
                 modificado = precio_ui != precio_catalogo_ui
                 if modificado and not puede_editar_precio and (not supervisor or precio_ui > precio_catalogo_ui):
@@ -584,14 +635,15 @@ def _procesar_venta(request, user, *, cotizar=False):
                         ),
                     )
 
-                promo = _mejor_promocion(cur, id_producto, cantidad, precio_ui, unidad_medida)
-                descuento = promo["descuento_aplicado"] if promo else Decimal(0)
-                total += operaciones.total_linea(cantidad, unidad_medida, precio_ui, descuento)
+                precio_db, promo, descuento, importe = _partida_venta(
+                    cur, id_producto, cantidad, precio_ui, unidad_medida,
+                )
+                total = _acumular(total, importe)
                 detalle_sql.append(
                     {
                         "id_producto": id_producto,
                         "cantidad": cantidad,
-                        "precio": float(_precio_db(precio_ui, unidad_medida)),
+                        "precio": float(precio_db),
                         **({"unidad_medida": unidad_medida} if cotizar else {}),
                         "id_promocion": promo.get("id_promocion") if promo else None,
                         "descuento_aplicado": float(descuento),
@@ -603,7 +655,7 @@ def _procesar_venta(request, user, *, cotizar=False):
                     }
                 )
 
-            total = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            total = centavos(total)
             es_efectivo = metodo == "EFECTIVO"
             if request.puntos:
                 if request.puntos >= total * 100:
@@ -612,7 +664,7 @@ def _procesar_venta(request, user, *, cotizar=False):
                 total -= Decimal(request.puntos)/100
             if request.total_esperado is not None and request.total_esperado != total:
                 raise HTTPException(409, "El total cambió. Revisa los precios y promociones antes de continuar.")
-            if not es_efectivo and total <= 0:
+            if total <= 0:
                 raise HTTPException(422, "El importe del cobro debe ser mayor que cero.")
             if efectivo and efectivo >= total:
                 raise HTTPException(422, "La parte en efectivo debe ser menor que el total de la venta.")
@@ -637,8 +689,8 @@ def _procesar_venta(request, user, *, cotizar=False):
             cambio = (pago_final - total) if es_efectivo else Decimal(0)
             if cambio < 0:
                 cambio = Decimal(0)
-            pago_final = pago_final.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            cambio = cambio.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            pago_final = centavos(pago_final)
+            cambio = centavos(cambio)
 
             id_cliente = request.id_cliente
             if id_cliente is not None and id_cliente <= 0:
@@ -728,7 +780,7 @@ def ticket_venta(
 @router.post("/api/compras")
 def crear_compra(
     request: CompraCreateRequest,
-    user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_compras"))],
+    user: Comprador,
 ) -> dict[str, Any]:
     """Valida el carrito y guarda la compra con sus partidas en una transacción."""
     if not request.detalle:
@@ -739,7 +791,7 @@ def crear_compra(
     try:
         with db.sql_cursor(commit=True) as cur:
             cur.execute(
-                "SELECT TOP 1 id_proveedor FROM dbo.proveedor "
+                "SELECT TOP 1 id_proveedor FROM dbo.proveedor WITH (UPDLOCK, HOLDLOCK) "
                 "WHERE id_proveedor=? AND ISNULL(id_estatus,1)=1 AND ISNULL(eliminado,0)=0;",
                 (request.id_proveedor,),
             )
@@ -753,15 +805,13 @@ def crear_compra(
             total = Decimal(0)
             detalle: list[dict[str, Any]] = []
             recibidas = {}
+            partidas_xml = []
             for item in sorted(request.detalle, key=lambda partida: partida.id_producto):
                 if bool(item.lote.strip()) != bool(item.caducidad):
                     raise HTTPException(422, "Indica el lote y la caducidad juntos o deja ambos en blanco.")
                 if item.caducidad and item.caducidad < fechas.get_cdmx_now_naive().date():
                     raise HTTPException(422, "No se puede recibir un lote caducado en una compra.")
-                if item.id_producto <= 0:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST, detail="id_producto no válido."
-                    )
+                _validar_producto(item.id_producto)
                 costo_ui = _decimal_finito(item.costo, "El costo")
                 if costo_ui <= 0:
                     raise HTTPException(
@@ -783,13 +833,16 @@ def crear_compra(
                 recibidas[item.id_producto] = recibidas.get(item.id_producto, 0) + cantidad
                 if stock + recibidas[item.id_producto] > 2147483647:
                     raise HTTPException(422, "La cantidad supera el límite de existencias.")
+                if costo_ui >= 10_000_000_000:
+                    raise HTTPException(422, "El costo supera el límite de la caja.")
                 costo_db = _precio_db(costo_ui / factor, unidad_medida)
                 importe = operaciones.total_linea(item.cantidad, unidad_medida, costo_ui)
-                if costo_db >= 1000000 or importe >= 10000000000 or importe <= 0:
+                if request.factura_xml is not None:
+                    partidas_xml.append((formatos.is_granel_unit(unidad_medida), cantidad, importe))
+                if importe <= 0:
                     raise HTTPException(422, "El costo o el importe de la partida está fuera de rango.")
-                if operaciones.total_linea(cantidad, "pieza", costo_db) != importe:
-                    raise HTTPException(422, "El redondeo cambia el importe. Divide la compra en partidas más pequeñas.")
-                total += importe
+                operaciones.validar_importe(cantidad, costo_db, importe)
+                total = _acumular(total, importe)
                 detalle.append(
                     {
                         "id_producto": item.id_producto,
@@ -799,8 +852,25 @@ def crear_compra(
                     }
                 )
 
-            total = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            total = centavos(total)
             numero_factura = str(request.numero_factura or "").strip() or None
+            if request.crear_pedido:
+                if (request.recepcion or request.factura_xml or numero_factura or request.a_credito
+                        or any(d.caducidad for d in request.detalle)):
+                    raise HTTPException(422, "Indica lotes, factura y crédito al recibir la mercancía.")
+                return pedidos.guardar_pedido(cur, request.crear_pedido, request.id_proveedor, user["id_empleado"], detalle)
+            factura = None
+            if request.factura_xml is not None:
+                factura = pedidos.comprobar_factura(cur, request.factura_xml, total, partidas_xml)
+                numero_factura = numero_factura or factura[0]
+            # El bloqueo del proveedor serializa las recepciones, incluso sin XML.
+            if numero_factura and cur.execute(
+                "SELECT 1 FROM dbo.compra WHERE id_proveedor=? AND LTRIM(RTRIM(numero_factura))=?",
+                request.id_proveedor, numero_factura,
+            ).fetchone():
+                raise HTTPException(409, "La factura ya está registrada para este proveedor. Revisa el historial de compras.")
+            if request.recepcion:
+                pedidos.recibir(cur, request.recepcion, request.id_proveedor, recibidas)
             id_compra, total_sql = operaciones.guardar_compra(
                 cur,
                 proveedor=request.id_proveedor,
@@ -808,6 +878,16 @@ def crear_compra(
                 detalle=detalle,
                 factura=numero_factura,
             )
+            if request.recepcion:
+                cur.execute(
+                    "INSERT dbo.recepcion_pedido(id_compra,id_pedido,revision) VALUES (?,?,?)",
+                    id_compra, request.recepcion.pedido, request.recepcion.revision,
+                )
+            if factura:
+                cur.execute(
+                    "INSERT dbo.factura_compra(id_compra,folio,emisor,xml_original) VALUES (?,?,?,?)",
+                    id_compra, *factura,
+                )
             if total_sql != total:
                 raise RuntimeError("El total de la compra no coincide con sus partidas.")
             cur.execute(
@@ -844,9 +924,9 @@ class ProductoRapidoRequest(BaseModel):
     marca: str | None = Field(default=None, max_length=100)
     id_categoria: int | None = None
     unidad_medida: str = "pieza"
-    precio_compra: float = Field(default=0.0, ge=0)
-    precio_venta: float = Field(gt=0)
-    stock: int = Field(default=1, ge=0)
+    precio_compra: float = Field(default=0.0, ge=0, lt=10**10, multiple_of=0.01)
+    precio_venta: float = Field(gt=0, multiple_of=0.01)
+    stock: int = Field(default=1, ge=0, le=2147483647)
 
 
 def _categoria_para_producto_rapido(id_categoria: int | None) -> int:
@@ -877,7 +957,7 @@ def _categoria_para_producto_rapido(id_categoria: int | None) -> int:
 @router.post("/api/ventas/productos-rapidos")
 def crear_producto_rapido(
     request: ProductoRapidoRequest,
-    user: Annotated[dict[str, Any], Depends(require_permission("puede_crear_ventas"))],
+    user: Cajero,
 ) -> dict[str, Any]:
     """Da de alta un producto escaneado y lo devuelve listo para el carrito.
 
@@ -909,11 +989,7 @@ def crear_producto_rapido(
             detail="La unidad de medida debe ser 'pieza' o 'granel'.",
         )
     precio_venta = formatos.safe_float(request.precio_venta)
-    if precio_venta <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El precio de venta debe ser mayor a 0.",
-        )
+    validar_precio(precio_venta, unidad)
 
     try:
         existente = db.fetchone(

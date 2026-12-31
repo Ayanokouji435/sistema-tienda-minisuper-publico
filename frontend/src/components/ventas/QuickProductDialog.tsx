@@ -1,9 +1,12 @@
+import { esProductoGranel } from '../../utils/cantidades'
 import { useCierreModal } from '../ui/useCierreModal'
 /** Alta rápida de un producto escaneado que no existe en el catálogo. */
 import { useId, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, Barcode, X } from 'lucide-react'
-import client, { errorMessage } from '../../api/client'
+import { AlertCircle, Barcode } from 'lucide-react'
+import { BotonCerrar } from '../ui/BotonCerrar'
+import { useAccion } from '../../api/useAccion'
+import client from '../../api/client'
 import { useApi } from '../../api/useApi'
 import { rutaCatalogo } from '../../api/catalogos'
 import type { TableData } from '../../types'
@@ -35,8 +38,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
   const [precioVenta, setPrecioVenta] = useState('')
   const [precioCompra, setPrecioCompra] = useState('0')
   const [stock, setStock] = useState('1')
-  const [error, setError] = useState('')
-  const [guardando, setGuardando] = useState(false)
+  const { error, fallar: setError, ocupado: guardando, ejecutar } = useAccion()
   const tituloId = useId()
   const categorias = useApi<TableData>(rutaCatalogo('categorias'))
 
@@ -60,8 +62,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
       setError('Captura un precio de venta mayor a 0.')
       return
     }
-    setGuardando(true)
-    try {
+    await ejecutar(async () => {
       const body: Record<string, unknown> = {
         nombre: nombre.trim(),
         codigo_barras: codigoBarras.trim(),
@@ -85,17 +86,10 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
         unidadMedida: data.unidad_medida,
         codigoBarras: data.codigo_barras,
         marca: data.marca ?? '',
-        esGranel:
-          data.es_granel === true ||
-          data.es_granel === 1 ||
-          String(data.unidad_medida).toLowerCase() === 'granel',
+        esGranel: esProductoGranel(data.unidad_medida, data.es_granel),
       })
       onCerrar()
-    } catch (err: unknown) {
-      setError(errorMessage(err))
-    } finally {
-      setGuardando(false)
-    }
+    })
   }
 
   return createPortal(
@@ -119,15 +113,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
               Código no encontrado: <strong className="font-semibold text-slate-700">{codigoBarras}</strong>
             </p>
           </div>
-          <button
-            type="button"
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            aria-label="Cerrar"
-            onClick={onCerrar}
-            disabled={guardando}
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <BotonCerrar onCerrar={onCerrar} guardando={guardando} />
         </header>
 
         <form onSubmit={guardar} className="flex min-h-0 flex-1 flex-col" noValidate>

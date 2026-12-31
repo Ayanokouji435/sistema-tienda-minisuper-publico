@@ -1,4 +1,4 @@
-"""Interfaz de escritorio clásica. Mantener el runtime del sistema para ODBC."""
+"""Soporte de impresión térmica. Mantener el runtime del sistema para ODBC."""
 
 import sys
 

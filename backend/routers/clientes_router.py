@@ -18,6 +18,7 @@ from .. import historial
 from ..auth import Administrador
 from ..errors import mensaje_bd_seguro
 from ..utils import table_payload
+from .filtros import validar_limites
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +38,7 @@ def historial_cliente(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="id_cliente no válido",
         )
-    if desde is not None and hasta is not None and hasta < desde:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La fecha 'hasta' no puede ser anterior a 'desde'.",
-        )
+    validar_limites(desde, hasta)
 
     try:
         cols, rows = historial.historial_cliente(id_cliente, desde, hasta)

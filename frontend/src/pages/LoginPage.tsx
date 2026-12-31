@@ -1,16 +1,16 @@
 import { useRegistroHabilitado } from '../auth/useRegistroHabilitado'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { AlertCircle, BarChart3, Boxes, CheckCircle2, LoaderCircle, LockKeyhole, ShieldCheck, Store, UserRound } from 'lucide-react'
+import { BarChart3, Boxes, CheckCircle2, LockKeyhole, ShieldCheck, Store } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
-import { ThemeToggle } from '../components/ui/ThemeToggle'
+import { BotonAcceso, CampoAcceso, ErrorAcceso, PantallaAcceso } from '../auth/PantallaAcceso'
 import { rutaLogo, useIdentidad } from '../Identidad'
 
 const MAX_INTENTOS = 3
 const SEGUNDOS_BLOQUEO = 30
 
 export function LoginPage() {
-  const { login, bdConectada } = useAuth()
+  const { login, desbloquear, conPin, bdConectada } = useAuth()
   const { marca } = useIdentidad()
   const navigate = useNavigate()
   const location = useLocation()
@@ -77,10 +77,7 @@ export function LoginPage() {
     : error
 
   return (
-    <div className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
-      <section className="relative hidden overflow-hidden bg-gradient-to-br from-ink-900 via-[#152246] to-brand-700 p-12 text-white lg:flex lg:flex-col lg:justify-between">
-        <div className="login-orb -right-24 -top-24 h-96 w-96 bg-brand-400/40" />
-        <div className="login-orb retrasado -bottom-32 -left-20 h-96 w-96 bg-sky-400/25" />
+    <PantallaAcceso portada={<>
         <div className="login-orb right-1/3 top-1/2 h-52 w-52 bg-emerald-400/15" />
         <div className="relative flex items-center gap-4">
           {marca.logo_secundario && <img src={rutaLogo(marca.logo_secundario)} alt="" className="h-20 w-20 shrink-0 object-contain" />}
@@ -118,111 +115,75 @@ export function LoginPage() {
             ))}
           </div>
         </div>
-        <p className="relative text-xs text-white/40">© {new Date().getFullYear()} {marca.nombre} · Sistema interno</p>
-      </section>
-
-      <section className="flex items-center justify-center bg-slate-50 px-5 py-12 dark:bg-slate-950">
-        <div className="w-full max-w-md">
-          <div className="card relative bg-white/95 p-7 shadow-2xl backdrop-blur sm:p-9 dark:bg-slate-900 dark:ring-1 dark:ring-slate-700">
-            <div className="absolute right-4 top-4 z-10">
-              <ThemeToggle compact />
-            </div>
-            <div className="mb-7 pr-12">
-              <div className="mb-4 hidden justify-center lg:flex">
-                <div className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-50 text-brand-600 dark:bg-slate-800">
-                  <LockKeyhole className="h-6 w-6" />
-                </div>
-              </div>
-              <div className="flex items-center gap-3 lg:mt-4 lg:justify-center">
-                {marca.logo_secundario && <img src={rutaLogo(marca.logo_secundario)} alt="" className="h-10 w-10 lg:hidden shrink-0 object-contain" />}
-                <div className="min-w-0">
-                  <p className="mb-1 break-words font-semibold text-brand-600 lg:hidden">{marca.nombre}</p>
-                  <h2 className="text-2xl font-bold text-ink-900 dark:text-white">Bienvenido de nuevo</h2>
-                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Ingresa con tu cuenta para continuar</p>
-                </div>
-              </div>
-            </div>
-
-            {mensajeExito && (
-              <div
-                role="status"
-                className="mb-5 flex items-start gap-2 whitespace-pre-line break-words rounded-xl bg-emerald-50 px-3 py-2.5 text-sm text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
-              >
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1">{mensajeExito}</span>
-              </div>
-            )}
-
-            <form onSubmit={enviar} className="space-y-5">
-              <div>
-                <label className="label dark:text-slate-300" htmlFor="usuario">Usuario</label>
-                <div className="relative">
-                  <UserRound className="pointer-events-none input-icono absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="usuario"
-                    className="input input--icono pl-9 dark:border-slate-600 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
-                    autoComplete="username"
-                    placeholder="Tu usuario"
-                    aria-invalid={hayError}
-                    aria-describedby={hayError ? idError : undefined}
-                    value={usuario}
-                    onChange={(event) => setUsuario(event.target.value)}
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="label dark:text-slate-300" htmlFor="password">Contraseña</label>
-                <div className="relative">
-                  <LockKeyhole className="pointer-events-none input-icono absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="password"
-                    type="password"
-                    className="input input--icono pl-9 dark:border-slate-600 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
-                    autoComplete="current-password"
-                    placeholder="Tu contraseña"
-                    aria-invalid={hayError}
-                    aria-describedby={hayError ? idError : undefined}
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                  />
-                </div>
-              </div>
-
-              {error && (
-                <div
-                  id={idError}
-                  role="alert"
-                  aria-live="assertive"
-                  className="flex items-start gap-2 rounded-xl bg-rose-50 px-3 py-2.5 text-sm text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
-                >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span className="min-w-0 flex-1 break-words">{mensajeError}</span>
-                </div>
-              )}
-
-              {bdConectada === false && (
-                <p role="status" className="text-sm text-amber-700">Reconectando con la base de datos…</p>
-              )}
-              <button type="submit" className="btn btn-primary flex w-full items-center justify-center !py-3" disabled={enviando || bloqueado || bdConectada === false}>
-                <span className="inline-flex items-center justify-center gap-2">
-                  {enviando ? <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" /> : null}
-                  {enviando ? 'Ingresando…' : 'Iniciar sesión'}
-                </span>
-              </button>
-            </form>
-
-            {registroHabilitado && (
-              <div className="mt-5 flex flex-col items-center gap-1.5 border-t border-slate-100 pt-5 text-center dark:border-slate-700">
-                <p className="text-xs text-slate-500 dark:text-slate-400">¿No tienes cuenta?</p>
-                <Link to="/registro" className="text-sm font-semibold text-brand-600 hover:underline dark:text-brand-200">
-                  Crear cuenta de consulta
-                </Link>
-                <p className="text-xs text-slate-400 dark:text-slate-500">Solo permite ver inventario y stock.</p>
-              </div>
-            )}
+    </>}>
+      <div className="mb-7 pr-12">
+        <div className="mb-4 hidden justify-center lg:flex">
+          <div className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-50 text-brand-600 dark:bg-slate-800">
+            <LockKeyhole className="h-6 w-6" />
           </div>
         </div>
-      </section>
-    </div>
+        <div className="flex items-center gap-3 lg:mt-4 lg:justify-center">
+          {marca.logo_secundario && <img src={rutaLogo(marca.logo_secundario)} alt="" className="h-10 w-10 lg:hidden shrink-0 object-contain" />}
+          <div className="min-w-0">
+            <p className="mb-1 break-words font-semibold text-brand-600 lg:hidden">{marca.nombre}</p>
+            <h2 className="text-2xl font-bold text-ink-900 dark:text-white">Bienvenido de nuevo</h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Ingresa con tu cuenta para continuar</p>
+          </div>
+        </div>
+      </div>
+
+      {mensajeExito && (
+        <div
+          role="status"
+          className="mb-5 flex items-start gap-2 whitespace-pre-line break-words rounded-xl bg-emerald-50 px-3 py-2.5 text-sm text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span className="min-w-0 flex-1">{mensajeExito}</span>
+        </div>
+      )}
+
+      {conPin && <form className="mb-5 space-y-3" onSubmit={async e => {
+        e.preventDefault()
+        if (enviando) return
+        const pin = String(new FormData(e.currentTarget).get('pin'))
+        e.currentTarget.reset()
+        setEnviando(true)
+        try {
+          await desbloquear(pin)
+        } catch {
+          setError('Revisa tu PIN. Después de cinco intentos necesitas tu contraseña.')
+        } finally {
+          setEnviando(false)
+        }
+      }}>
+        <label className="label">Sesión bloqueada · PIN personal
+          <input className="input" required name="pin" type="password" inputMode="numeric"
+            autoComplete="off" pattern="[0-9]{6,10}" maxLength={10} />
+        </label>
+        <button className="btn btn-primary w-full" disabled={enviando || bdConectada === false}>Desbloquear</button>
+        <p className="text-xs">También puedes iniciar sesión con usuario y contraseña.</p>
+      </form>}
+      <form onSubmit={enviar} className="space-y-5">
+        <CampoAcceso id="usuario" etiqueta="Usuario" ejemplo="Tu usuario"
+          completar="username" valor={usuario} cambiar={setUsuario} error={hayError ? idError : undefined} />
+        <CampoAcceso id="password" etiqueta="Contraseña" ejemplo="Tu contraseña"
+          completar="current-password" valor={password} cambiar={setPassword} error={hayError ? idError : undefined} />
+        {error && <ErrorAcceso id={idError} mensaje={mensajeError} />}
+        {bdConectada === false && (
+          <p role="status" className="text-sm text-amber-700">Reconectando con la base de datos…</p>
+        )}
+        <BotonAcceso enviando={enviando} bloqueado={bloqueado || bdConectada === false} texto="Iniciar sesión" progreso="Ingresando…" />
+      </form>
+
+      {registroHabilitado && (
+        <div className="mt-5 flex flex-col items-center gap-1.5 border-t border-slate-100 pt-5 text-center dark:border-slate-700">
+          <p className="text-xs text-slate-500 dark:text-slate-400">¿No tienes cuenta?</p>
+          <Link to="/registro" className="text-sm font-semibold text-brand-600 hover:underline dark:text-brand-200">
+            Crear cuenta de consulta
+          </Link>
+          <p className="text-xs text-slate-400 dark:text-slate-500">Solo permite ver inventario y stock.</p>
+        </div>
+      )}
+    </PantallaAcceso>
   )
 }

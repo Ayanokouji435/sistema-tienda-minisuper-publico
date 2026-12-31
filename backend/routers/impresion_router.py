@@ -1,7 +1,7 @@
 """Impresión térmica directa de tickets y configuración efectiva de impresora.
 
-Reutiliza el ``TicketDialog`` de escritorio (papel de 80 mm, márgenes 0, una copia,
-alto dinámico + 5 mm de avance) a través de ``print_sale_ticket_direct``. Si no
+Usa el servicio de impresión de escritorio (papel de 80 mm, márgenes 0, una copia,
+alto dinámico + 5 mm de avance) a través de ``desktop.impresion``. Si no
 hay impresora disponible se responde ``{"ok": false, "mensaje": ...}`` con HTTP
 200 para que el frontend pueda hacer fallback a ``window.print()``.
 """
@@ -45,10 +45,7 @@ def imprimir_ticket(
     Nunca devuelve un error HTTP por falta de impresora: el cliente decide si
     abre su diálogo de impresión habitual cuando ``ok`` es falso.
     """
-    nombres, predeterminada = [], ""
     try:
-        # La impresión y la creación de la QApplication se serializan para no
-        # mezclar widgets/objetos Qt entre hilos del pool de FastAPI.
         with impresion.sesion_impresion() as (nombres, predeterminada):
             seleccionada = impresion.elegir_impresora(nombres, predeterminada)
             if not seleccionada:
@@ -56,9 +53,7 @@ def imprimir_ticket(
                     "ok": False,
                     "mensaje": "No hay impresoras instaladas o Windows no reporta ninguna impresora disponible.",
                 }
-            from desktop.qt.impresion import print_sale_ticket_direct
-
-            impreso = bool(print_sale_ticket_direct(None, id_venta, str(user.get("nombre") or "")))
+            impreso = impresion.imprimir_ticket(id_venta, str(user.get("nombre") or ""), seleccionada)
     except Exception:
         logger.exception("No se pudo imprimir el ticket %s de forma directa", id_venta)
         return {"ok": False, "mensaje": "No se pudo imprimir el ticket."}
@@ -72,17 +67,21 @@ def imprimir_ticket(
     }
 
 
+def _impresoras_disponibles() -> tuple[list[str], str]:
+    try:
+        with impresion.sesion_impresion() as disponibles:
+            return disponibles
+    except Exception:
+        logger.exception("No se pudieron enumerar las impresoras de Windows")
+        return [], ""
+
+
 @router.get("/impresora")
 def configuracion_impresora(_user: Administrador) -> dict[str, Any]:
     """Configuración efectiva: app_config + variable de entorno + detección de Windows."""
     configurada = (ajustes.get_app_setting(impresion.CLAVE_IMPRESORA, "") or "").strip()
     entorno = (os.getenv(impresion.VARIABLE_IMPRESORA, "") or "").strip()
-    try:
-        with impresion.sesion_impresion() as disponibles:
-            nombres, predeterminada = disponibles
-    except Exception:
-        logger.exception("No se pudo consultar la configuración de impresión")
-        nombres, predeterminada = [], ""
+    nombres, predeterminada = _impresoras_disponibles()
 
     return {
         "clave_config": impresion.CLAVE_IMPRESORA,
@@ -106,18 +105,10 @@ def configuracion_impresora(_user: Administrador) -> dict[str, Any]:
 def seleccionar_impresora(request: ImpresoraRequest, _user: Administrador) -> dict[str, Any]:
     """Persiste la impresora elegida en ``app_config.ticket_printer_name``.
 
-    Es el equivalente de la selección del ``TicketDialog`` de escritorio: el nombre
-    se valida contra las impresoras visibles para Windows y luego se guarda con
-    ``set_app_setting``, de modo que ``print_sale_ticket_direct`` lo respete en
-    el siguiente ticket.
+    Valida el nombre contra las impresoras visibles para Windows antes de guardarlo.
     """
     nombre = (request.nombre or "").strip()
-    try:
-        with impresion.sesion_impresion() as disponibles:
-            nombres, predeterminada = disponibles
-    except Exception:
-        logger.exception("No se pudieron enumerar impresoras al guardar la selección")
-        nombres, predeterminada = [], ""
+    nombres, predeterminada = _impresoras_disponibles()
 
     if nombre and nombres:
         coincidencia = next((n for n in nombres if n.lower() == nombre.lower()), None)

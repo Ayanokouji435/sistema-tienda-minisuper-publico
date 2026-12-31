@@ -49,7 +49,8 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # MiniSuper no utiliza operaciones ImageMath (CVE-2026-137940).
+    excludes=["PIL.ImageMath", "PIL._imagingmath"],
     noarchive=False,
     optimize=0,
 )

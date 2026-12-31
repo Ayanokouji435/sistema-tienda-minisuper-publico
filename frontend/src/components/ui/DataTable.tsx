@@ -21,7 +21,9 @@ import {
   Search,
 } from 'lucide-react'
 import type { CellValue, TableData } from '../../types'
+import { stockBajo } from '../../utils/cantidades'
 import {
+  camposVisibles,
   contextoFila,
   esColumnaNumerica,
   formatearCelda,
@@ -74,7 +76,7 @@ function Celda({ valor, texto, numerica }: CeldaProps) {
   return <span>{texto}</span>
 }
 
-/** Alerta visual: agotado (rojo) y stock bajo 1-5 (amarillo). */
+/** Agotado en rojo y stock bajo en amarillo. */
 type AlertaStock = 'agotado' | 'bajo' | null
 
 function alertaStock(fila: readonly CellValue[], columnas: readonly string[]): AlertaStock {
@@ -84,7 +86,7 @@ function alertaStock(fila: readonly CellValue[], columnas: readonly string[]): A
     const numero = Number(String(valor ?? '').replace(/,/g, ''))
     if (valor !== '' && valor !== null && valor !== undefined && Number.isFinite(numero)) {
       if (numero <= 0) return 'agotado'
-      if (numero >= 1 && numero <= 5) return 'bajo'
+      if (stockBajo(numero, fila[columnas.indexOf('stock_minimo')])) return 'bajo'
     }
   }
   const indiceEstado = columnas.findIndex((columna) =>
@@ -134,7 +136,7 @@ export function DataTable({
 
   const columns = useMemo<ColumnDef<CellValue[]>[]>(
     () =>
-      data.columns.map((nombre, index) => ({
+      camposVisibles(data).map(({ nombre, i: index }) => ({
         id: `col-${index}`,
         header: usarEncabezadosAmigables ? prettyColumnName(nombre) : nombre,
         accessorFn: (fila) => fila[index] ?? '',
@@ -152,7 +154,7 @@ export function DataTable({
           )
         },
       })),
-    [data.columns, usarEncabezadosAmigables, contextoPorFila],
+    [data, usarEncabezadosAmigables, contextoPorFila],
   )
 
   const table = useReactTable({
@@ -194,7 +196,7 @@ export function DataTable({
 
       <div className="table-wrap scroll-thin">
         <table className="data-table">
-          <caption className="sr-only">Tabla de {data.columns.length} columnas y {data.total} registros</caption>
+          <caption className="sr-only">Tabla de {columns.length} columnas y {data.total} registros</caption>
           <thead>
             {table.getHeaderGroups().map((grupo) => (
               <tr key={grupo.id}>
@@ -231,7 +233,7 @@ export function DataTable({
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={data.columns.length} className="py-12 text-center">
+                <td colSpan={columns.length} className="py-12 text-center">
                   <Loader2 className="mx-auto mb-2 h-7 w-7 animate-spin text-brand-500" aria-hidden="true" />
                   <p className="text-sm text-slate-500" role="status" aria-live="polite">
                     Cargando datos…
@@ -240,7 +242,7 @@ export function DataTable({
               </tr>
             ) : error ? (
               <tr>
-                <td colSpan={data.columns.length} className="py-12 text-center" role="alert">
+                <td colSpan={columns.length} className="py-12 text-center" role="alert">
                   <AlertCircle className="mx-auto mb-2 h-7 w-7 text-rose-500" aria-hidden="true" />
                   <p className="text-sm text-rose-700">{error}</p>
                   {onRetry && (
@@ -252,7 +254,7 @@ export function DataTable({
               </tr>
             ) : sinResultados ? (
               <tr>
-                <td colSpan={data.columns.length} className="py-12 text-center">
+                <td colSpan={columns.length} className="py-12 text-center">
                   <EmptyState mensaje={emptyMessage ?? 'No hay registros para mostrar.'} compacto />
                 </td>
               </tr>
@@ -291,7 +293,7 @@ export function DataTable({
                       alerta === 'agotado'
                         ? 'Producto agotado'
                         : alerta === 'bajo'
-                          ? 'Stock bajo: entre 1 y 5 unidades'
+                            ? 'Stock bajo: se alcanzó el mínimo de reposición'
                           : undefined
                     }
                   >
