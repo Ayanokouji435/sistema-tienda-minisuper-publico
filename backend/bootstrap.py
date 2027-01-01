@@ -106,6 +106,17 @@ async def _tarea_mantenimiento() -> None:
             logger.exception("Fallo el mantenimiento periodico de conexiones SQL")
 
 
+async def _tarea_red() -> None:
+    from . import red
+
+    while True:
+        await asyncio.sleep(300)
+        try:
+            await asyncio.to_thread(red.sincronizar)
+        except Exception:
+            logger.warning("No se pudo actualizar la red de sucursales. Se conserva la copia local.")
+
+
 async def _tarea_reportes() -> None:
     from .routers.analisis_router import generar_pendientes
 
@@ -189,12 +200,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 5) Mantenimiento periodico, equivalente a install_runtime_health_checks.
     tarea = asyncio.create_task(_tarea_mantenimiento(), name="mantenimiento-sql")
     reportes = asyncio.create_task(_tarea_reportes(), name="reportes") if _estado["esquema_listo"] else None
+    red = asyncio.create_task(_tarea_red(), name='red') if _estado['esquema_listo'] else None
     cobros = asyncio.create_task(_tarea_cobros(), name="cobros") if _estado["esquema_listo"] else None
 
     try:
         yield
     finally:
-        for proceso in (reportes, cobros, tarea):
+        for proceso in (red, reportes, cobros, tarea):
             if proceso is not None:
                 proceso.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

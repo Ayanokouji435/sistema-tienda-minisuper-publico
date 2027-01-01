@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import autorizaciones, db, seguridad
+from . import autorizaciones, db, red, seguridad
 from .auth import SESSION_COOKIE
 from .bootstrap import lifespan
 from .routers import (
@@ -56,7 +56,7 @@ _DOCS_ACTIVOS = (os.getenv("ENABLE_API_DOCS") or "").strip().lower() in {"1", "t
 app = FastAPI(
     title="Sistema Tienda API",
     description="API de la migracion de interfaz a React",
-    version="1.0.5",
+    version="1.0.6",
     lifespan=lifespan,
     # Swagger y OpenAPI no se publican en la instalacion de escritorio.
     docs_url="/docs" if _DOCS_ACTIVOS else None,
@@ -162,6 +162,7 @@ for router in (
     reportes_router.router,
     respaldos_router.router,
     salud_router.router,
+    red.router,
     sucursales_router.router,
     turnos_router.router,
     ventas_write_router.router,

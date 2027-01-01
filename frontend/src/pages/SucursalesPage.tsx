@@ -1,4 +1,5 @@
 import { esGranelUnidad, unidadCorta } from '../utils/cantidades'
+import { RedSucursales } from '../components/RedSucursales'
 import { TiendasLocales } from '../components/TiendasLocales'
 import { useAccion } from '../api/useAccion'
 import { useState, type FormEvent } from 'react'
@@ -67,6 +68,7 @@ export function SucursalesPage() {
 
   return <div className="space-y-5">
     <TiendasLocales />
+    <RedSucursales />
     <SectionCard titulo="Existencias por sucursal vinculada" subtitulo="La caja y las compras operan en Matriz. Las demás sucursales reciben y devuelven mercancía mediante traspasos."
       acciones={<button className="btn btn-ghost" onClick={consulta.reload}>Actualizar</button>}>
       <div className="space-y-4 p-4 text-sm">

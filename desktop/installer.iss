@@ -1,4 +1,4 @@
-#define Version "1.0.5"
+#define Version "1.0.6"
 #ifndef CarpetaApp
   #define CarpetaApp "..\dist\MiniSuper"
 #endif

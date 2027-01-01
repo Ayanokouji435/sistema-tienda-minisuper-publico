@@ -148,6 +148,24 @@ interface ReceiptPrintProps {
   idVenta: number
 }
 
+function TicketQR({ idVenta }: ReceiptPrintProps) {
+  const [parte, elegir] = useState(0)
+  const { data, error, loading, reload } = useApi<{ qr: string; total: number }>(
+    parte ? `/api/ventas/${idVenta}/ticket/qr?parte=${parte}` : null)
+  if (!parte) return <button type="button" className="btn btn-ghost mt-2" onClick={() => elegir(1)}>Mostrar QR del ticket</button>
+  return <div className="my-2">
+    <button type="button" className="btn btn-ghost" onClick={() => elegir(0)}>Ocultar QR</button>
+    {error ? <ErrorState mensaje={error} onRetry={reload} /> : loading || !data ? <LoadingState mensaje="Preparando QR…" /> : <>
+      <img className="mx-auto w-full max-w-sm bg-white" alt={'Ticket digital parte ' + parte} src={data.qr} />
+      {data.total > 1 && <div className="flex items-center justify-center gap-2">
+        <button type="button" className="btn btn-ghost" disabled={parte <= 1} onClick={() => elegir(parte - 1)}>Anterior</button>
+        Escanea cada parte · {parte} de {data.total}
+        <button type="button" className="btn btn-ghost" disabled={parte >= data.total} onClick={() => elegir(parte + 1)}>Siguiente</button>
+      </div>}
+    </>}
+  </div>
+}
+
 export function TicketHistorial({ idVenta }: ReceiptPrintProps) {
   const [visible, setVisible] = useState(false)
   return (
@@ -208,6 +226,7 @@ export function ReceiptPrint({ idVenta }: ReceiptPrintProps) {
       {aviso && <p className="no-print mb-3 text-xs text-slate-500">{aviso}</p>}
       {data?.resumen && <details className="no-print mb-3 text-sm">
         <summary className="cursor-pointer font-semibold">Compartir ticket</summary>
+        <TicketQR key={idVenta} idVenta={idVenta} />
         <textarea aria-label="Resumen para compartir" className="input my-2" rows={6} readOnly value={data.resumen} />
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn btn-ghost" onClick={async () => {

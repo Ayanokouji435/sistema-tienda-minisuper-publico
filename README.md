@@ -1,4 +1,4 @@
-# Sistema Tienda MiniSuper 1.0.5
+# Sistema Tienda MiniSuper 1.0.6
 
 Punto de venta para Windows con inventario, compras, caja y reportes. La aplicación abre en pantalla completa y usa SQL Server en Docker.
 
@@ -107,6 +107,46 @@ La guía detallada, con capturas y solución de problemas, está en
 - **Monedero** registra puntos por cliente. El dueño y los supervisores pueden canjearlos en efectivo. En promociones se admiten grupos completos de 2x1 y 3x2 por pieza.
 - **Finanzas** muestra la utilidad estimada y el flujo. El dueño gestiona límites, abonos, pagos a proveedores, conciliaciones y PIN de descuento.
 - **Respaldos** permite crear y restaurar archivos `.bak`, programar la tarea diaria o semanal y verificar una segunda copia.
+
+## Recargas de celular con comisión
+
+El dueño abre **Servicios y CFDI → Proveedores → Recargas y servicios**. Elige Alistae o un servidor HTTPS compatible. Configura la comisión fija en pesos por cada recarga aprobada. Con Alistae, especifica los códigos SKU de tiempo aire separados por coma. El resto de sus servicios conserva el precio sin comisión. Con un servidor propio todo el catálogo es de telefonía. La selección sustituye al proveedor anterior. Antes de cambiarla, resuelve los folios pendientes.
+
+1. Abre el turno y carga el catálogo. Selecciona el operador y el importe.
+2. Escribe dos veces el celular mexicano de diez dígitos. Revisa el número y el desglose con el cliente antes de confirmar. Una recarga de $50 con comisión de $3.50 requiere $53.50 en efectivo.
+3. Si se aprueba, el proveedor recibe la solicitud por $50. La caja registra $53.50 y **Finanzas** suma $3.50 a la utilidad y el flujo. El cálculo supone que el saldo enviado al operador se consume al valor nominal.
+4. Ante un rechazo devuelve todo el efectivo. Si el estado es pendiente, consulta el mismo folio. No envíes otra recarga. El dueño puede conciliar con un comprobante del operador si la consulta no resuelve el caso.
+
+### Contrato para el servidor de tiempo aire
+
+Usa la URL base HTTPS sin parámetros y un token Bearer exclusivo. MiniSuper valida el certificado, no sigue redirecciones y espera JSON. Si tu proveedor utiliza otra API, el servidor que configures deberá traducirla. El modo producción puede consumir saldo real.
+
+| Operación | Solicitud | Respuesta de ejemplo |
+|---|---|---|
+| Catálogo | `GET /getProducts` | `[{"sku":"TEL50","branch":"Operador","description":"Tiempo aire","amount":"50.00"}]` |
+| Envío | `POST /doTransaction` con `{"id":"ABC123","sku":"TEL50","reference":"5555555555","amount":"50.00"}` | `{"id":"ABC123","code":"00","product":"TEL50","reference":"5555555555","amount":"50.00","transaction":"T123","auth":"F123"}` |
+| Consulta | `POST /query` con `{"id":"ABC123"}` | Devuelve el estado del mismo folio con el formato de envío. |
+
+Cada SKU debe ser único y tener hasta 20 caracteres alfanuméricos, punto, guion o guion bajo. Un importe cero en el catálogo permite capturar el monto. El servidor debe deduplicar por folio y por la cabecera `Idempotency-Key`. La consulta nunca debe crear una transacción. Usa HTTP 200 o 201. Los códigos `20` y `21` con el folio correspondiente indican rechazo definitivo. Una respuesta desconocida o una aprobación con datos distintos deja el folio pendiente.
+
+## Operación de la versión 1.0.6
+
+- En **Nueva venta**, marca la estrella de un artículo para tenerlo a mano. Se guardan los últimos doce favoritos de cada cajero. Para compartir un ticket, abre **Compartir ticket** y elige QR, WhatsApp, correo o copia. Los QR contienen texto y los tickets largos se dividen en partes.
+- En **Catálogos → Promociones**, define el horario de Ciudad de México. Ambos minutos están incluidos. Si termina antes de la hora de inicio se aplica a ambos extremos de los días vigentes. En **Paquete**, usa el precio total del grupo y el número de piezas del mismo artículo. Las piezas sobrantes mantienen su precio. La caja aplica la oferta más favorable.
+- En **Compras**, selecciona **Recibir con lector** antes de elegir la orden para iniciar en cero. Compara las unidades recibidas con las pendientes. Para granel ajusta el peso en gramos.
+- En **Conteo físico**, descarga la hoja HTML al celular y abre el archivo en un navegador que pueda leer códigos mediante BarcodeDetector. Si no es compatible, escribe los códigos. Las fotos se procesan en el dispositivo. Importa el JSON en un conteo vacío y revisa unidades y cantidades antes de finalizar.
+- En **Lotes y reposición**, el dueño ve sugerencias de descuento para lotes que vencen dentro de siete días. Ningún precio cambia automáticamente. La compra recomendada considera las cuatro semanas previas, la misma temporada hace 52 semanas cuando hay ventas netas positivas, los niveles mínimo y máximo, el stock vigente y las órdenes abiertas. El proveedor sugerido se basa en el último costo registrado por proveedor. Confirma el precio antes de comprar.
+- **Precios y rotación** identifica artículos sin ventas durante 30, 60 o 90 días. **Reportes** separa la utilidad bruta y el resultado después de mermas, y permite consultar pronósticos de 7 o 30 días. Son estimaciones que pueden cambiar con la demanda.
+- El **Asistente de la tienda** consulta indicadores locales mediante preguntas sobre ventas, gastos, utilidad, horarios, productos, caducidades y reposición. Reconoce hoy, ayer, semana y mes en curso, y periodos de 7 o 30 días. Muestra el periodo interpretado. No envía preguntas a terceros.
+
+## Red de sucursales independientes
+
+El servidor opcional de la red se ejecuta por separado en un equipo administrado por el dueño. Cada tienda mantiene su catálogo y su inventario. La sincronización comparte una copia de los nombres, códigos, unidades, existencias de Matriz y ventas netas del día. No crea ventas ni traspasos entre bases.
+
+1. En un servidor con el código y las dependencias de Python, define `MINISUPER_SUCURSALES` como un objeto JSON que asigne a cada nombre de tienda un token aleatorio exclusivo de al menos 32 caracteres ASCII sin espacios. Define `MINISUPER_ARCHIVO_RED` con la ruta privada y persistente de una base SQLite de esa cadena.
+2. Inicia `python -m uvicorn scripts.servidor_sucursales:app --host 127.0.0.1 --port 8765` detrás de un proxy HTTPS con certificado válido. Dirige solo `POST /sincronizar` a este servicio. Mantén privados el puerto de caja, SQL Server, los tokens y el archivo SQLite.
+3. En **Sucursales → Red de tiendas independientes**, introduce la URL base y el token asignado a esa caja. Autoriza el intercambio. Cada tienda debe conectar con su propio token. Los datos se actualizan cada cinco minutos mientras la aplicación esté abierta o al pulsar **Sincronizar ahora**. Comprueba la fecha de cada tienda, especialmente si hubo una interrupción.
+4. Para retirar una tienda, desconéctala en su caja y elimina su clave de la configuración del servidor. La siguiente sincronización de las demás tiendas la excluirá. El administrador conserva la última copia en SQLite hasta que la elimine.
 
 ## Cómo conciliar reportes, caja y finanzas
 

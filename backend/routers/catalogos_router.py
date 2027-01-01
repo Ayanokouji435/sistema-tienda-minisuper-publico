@@ -19,7 +19,7 @@ from ..catalogos import CATALOGOS
 from .. import credenciales, db, lotes, permisos, telefonos, sql_comun, productos
 from ..auth import UsuarioActual
 from ..errors import es_error_duplicado, mensaje_bd_seguro
-from ..schemas import IdRequest
+from ..schemas import CodigoBarras, IdRequest, IdSQL, MarcaProducto, NombreProducto, StockInicial
 from ..seguridad import validar_password_nueva
 from ..utils import json_safe, sql_listado, tabla_productos, table_payload
 
@@ -126,21 +126,21 @@ class ProveedorPayload(_ContactoPayload):
 class ProductoPayload(_CatalogoPayload):
     """Campos aceptados para alta/edicion de producto (mismos del legado 9722-9737)."""
 
-    nombre: str | None = Field(default=None, max_length=200)
-    id_categoria: int | None = None
+    nombre: NombreProducto | None = None
+    id_categoria: IdSQL | None = None
     precio_compra: float | None = Field(default=None, ge=0, lt=10**10, multiple_of=0.01)
     precio_venta: float | None = Field(default=None, ge=0, lt=10**10, multiple_of=0.01)
-    stock: int | None = Field(default=None, ge=0, le=2147483647)
+    stock: StockInicial | None = None
     unidad_medida: str | None = Field(default=None, max_length=30)
-    codigo_barras: str | None = Field(default=None, max_length=50)
-    marca: str | None = Field(default=None, max_length=100)
+    codigo_barras: CodigoBarras | None = None
+    marca: MarcaProducto | None = None
     stock_minimo: float | None = Field(default=None, ge=0)
     stock_maximo: float | None = Field(default=None, ge=0)
-    ubicacion: str | None = Field(default=None, max_length=150)
-    contenido_neto: str | None = Field(default=None, max_length=100)
+    ubicacion: str | None = Field(default=None, max_length=100)
+    contenido_neto: str | None = Field(default=None, max_length=50)
     costo_promedio: float | None = Field(default=None, ge=0)
     fecha_caducidad: date | None = None
-    id_proveedor_principal: int | None = None
+    id_proveedor_principal: IdSQL | None = None
     activo: bool | int | None = None
 
 
@@ -150,6 +150,8 @@ class PromocionPayload(_CatalogoPayload):
     nombre: str | None = Field(default=None, max_length=150)
     tipo: str | None = Field(default=None, max_length=20)
     valor: float | None = Field(default=None, gt=0)
+    hora_inicio: str = Field(default="00:00", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    hora_fin: str = Field(default="23:59", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
     fecha_inicio: date | None = None
     fecha_fin: date | None = None
     activa: bool | int | None = None
@@ -245,6 +247,8 @@ CAMPOS: dict[str, dict[str, str]] = {
         "nombre": "nombre",
         "tipo": "tipo",
         "valor": "valor",
+        "hora_inicio": "hora_inicio",
+        "hora_fin": "hora_fin",
         "fecha_inicio": "fecha_inicio",
         "fecha_fin": "fecha_fin",
         "activa": "activa",
@@ -583,9 +587,9 @@ def _normalizar(
                 )
 
     elif entidad == "promociones":
-        if "tipo" in datos and datos["tipo"] not in {"PORCENTAJE", "FIJO", "2X1", "3X2"}:
+        if "tipo" in datos and datos["tipo"] not in {"PORCENTAJE", "FIJO", "2X1", "3X2", "PAQUETE"}:
             raise HTTPException(
-                status_code=400, detail="Elige porcentaje, monto fijo, 2x1 o 3x2."
+                status_code=400, detail="Elige porcentaje, monto fijo, 2x1, 3x2 o paquete."
             )
         if datos.get("tipo") in ("2X1", "3X2"):
             datos["valor"] = 1
@@ -771,7 +775,9 @@ def _detalle_actual_promocion(cur: Any, id_promocion: int) -> dict[str, Any]:
     }
 
 
-def _validar_detalle_promocion(detalle: dict[str, Any]) -> None:
+def _validar_detalle_promocion(detalle: dict[str, Any], tipo=None) -> None:
+    if tipo == "PAQUETE" and int(detalle.get("cantidad_min") or 1) < 2:
+        raise HTTPException(422, "Un paquete debe incluir al menos dos piezas.")
     if bool(detalle.get("aplica_todos")):
         return
     if detalle.get("id_producto") is None:
@@ -837,7 +843,7 @@ def _editar_promocion(cur: Any, id_promocion: int, datos: dict[str, Any]) -> Non
         _validar_porcentaje_promocion(datos.get("tipo", actual[0]), datos.get("valor", actual[1]))
     detalle = _detalle_actual_promocion(cur, id_promocion)
     detalle.update(_detalle_desde_datos(datos))
-    _validar_detalle_promocion(detalle)
+    _validar_detalle_promocion(detalle, datos.get("tipo") or (actual and actual[0]))
     asignaciones = [f"{CAMPOS['promociones'][campo]}=?" for campo in datos]
     asignaciones.append("actualizado_en=SYSDATETIME()")
     update_sql = f"UPDATE dbo.promocion SET {', '.join(asignaciones)} WHERE id_promocion=?;"
@@ -861,7 +867,7 @@ def crear_registro(
     if entidad == "promociones":
         detalle = {"aplica_todos": False, "id_producto": None, "cantidad_min": 1}
         detalle.update(_detalle_desde_datos(datos))
-        _validar_detalle_promocion(detalle)
+        _validar_detalle_promocion(detalle, datos.get("tipo"))
         registro_id = _crear_promocion(_preparar_alta(entidad, datos), detalle)
     else:
         valores = _preparar_alta(entidad, datos)

@@ -1,3 +1,4 @@
+import plantilla from '../components/conteo-camara.html?raw'
 import { esGranelUnidad } from '../utils/cantidades'
 import { useRef, useState, type FormEvent } from 'react'
 import client, { objectsToTable } from '../api/client'
@@ -41,6 +42,24 @@ export function ConteoPage() {
     entrada.value = ''
     entrada.focus()
   }
+  function importar(archivo: File) {
+    void ejecutar(async () => {
+      if (archivo.size > 150000) throw Error('Archivo de conteo demasiado grande.')
+      const datos = JSON.parse(await archivo.text())
+      if (!Array.isArray(datos) || !datos.length || datos.length > 500) throw Error('Conteo inválido.')
+      const nuevo: Record<number, number> = {}
+      for (const fila of datos) {
+        if (!Array.isArray(fila) || fila.length !== 2 || typeof fila[0] !== 'string' || !fila[0] ||
+          !Number.isInteger(fila[1]) || fila[1] < 0 || fila[1] > 2147483647) throw Error('Revisa los códigos y cantidades.')
+        const coincidencias = consulta.data?.filter(p => p.codigo === fila[0])
+        if (coincidencias?.length !== 1 || coincidencias[0].producto in nuevo)
+          throw Error('Código desconocido o repetido · ' + fila[0].slice(0, 40))
+        nuevo[coincidencias[0].producto] = fila[1]
+      }
+      contar(nuevo)
+      avisar('Revisa piezas, gramos y diferencias antes de finalizar el conteo.')
+    })
+  }
   function reiniciar() {
     contar({})
     consulta.refresh()
@@ -64,6 +83,24 @@ export function ConteoPage() {
   if (!consulta.data) return <LoadingState mensaje="Leyendo existencias…" />
   return <SectionCard titulo="Conteo físico por código o nombre"
     subtitulo="Cada lectura suma una pieza. Para granel captura el total en gramos. Solo se ajustan los productos incluidos. El conteo pendiente se pierde al salir.">
+    <details className="px-4 pt-4 text-sm">
+      <summary className="cursor-pointer font-semibold">Conteo con cámara del celular</summary>
+      <p className="my-2">Abre la hoja HTML en el navegador del celular. Usa la cámara en un navegador compatible o escribe los códigos. Trae el archivo JSON a esta caja y revísalo antes de aplicar.</p>
+      <button type="button" className="btn btn-ghost" onClick={() => {
+        const enlace = document.createElement('a')
+        enlace.href = URL.createObjectURL(new Blob([plantilla], { type: 'text/html' }))
+        enlace.download = 'conteo-camara.html'
+        enlace.click()
+        setTimeout(() => URL.revokeObjectURL(enlace.href), 5000)
+      }}>Descargar hoja para celular</button>
+      <label className="mt-3 block">Importar JSON en un conteo vacío
+        <input type="file" accept=".json" className="input" disabled={bloqueado || filas.length > 0} onChange={e => {
+          const archivo = e.target.files?.[0]
+          e.target.value = ''
+          if (archivo) importar(archivo)
+        }} />
+      </label>
+    </details>
     <form className="flex flex-wrap items-end gap-3 p-4" onSubmit={agregar}>
       <label className="grow"><span className="label">Escanear o buscar producto</span>
         <input className="input" list="productos-conteo" autoComplete="off" ref={lector} required disabled={ocupado} />

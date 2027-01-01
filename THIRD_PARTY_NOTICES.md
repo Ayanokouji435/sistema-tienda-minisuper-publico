@@ -1,6 +1,6 @@
-# Avisos de software de terceros — Sistema Tienda MiniSuper v1.0.5
+# Avisos de software de terceros — Sistema Tienda MiniSuper v1.0.6
 
-- **Producto:** Sistema Tienda MiniSuper v1.0.5.
+- **Producto:** Sistema Tienda MiniSuper v1.0.6.
 - **Fecha del inventario:** 2026-12-29.
 - **Ámbito:** bundle web (frontend, contenido servido desde `frontend/dist/`) y bundle de escritorio, en lo que respecta a las dependencias declaradas en el bloqueo de dependencias del frontend.
 - **Fuente del inventario:** `frontend/package-lock.json`. Los recuentos, identificadores SPDX y paquetes citados se obtuvieron de dicho archivo.

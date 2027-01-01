@@ -15,13 +15,14 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, f
 from .. import carritos, cobros, db, fechas, formatos, lotes, operaciones, ordenes, tickets, turnos, sql_comun
 from ..auth import Administrador, Cajero, Comprador, require_any_permission, require_permission
 from ..autorizaciones import Descuento, autorizar, confirmar_dueno
-from .. import fidelidad
+from .. import ajustes, fidelidad
 from . import pedidos_router as pedidos, exportes_router as exportes
 from ..bootstrap import estado_granel
 from ..errors import mensaje_bd_seguro
 from ..permisos import PRECIO_LIBRE
 from ..productos import categoria_general, insertar_producto, validar_precio
 from ..promociones import mejor_promocion
+from ..schemas import CodigoBarras, IdSQL, MarcaProducto, NombreProducto, StockInicial
 from ..utils import centavos, numero_finito, json_safe, tabla_productos, table_payload
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ ImporteFinito = Annotated[float, BeforeValidator(_importe_finito)]
 class DetalleVentaItem(BaseModel):
     """Partida de una venta."""
 
-    id_producto: int
+    id_producto: IdSQL
     cantidad: CantidadEntera
     precio: ImporteFinito
     id_promocion: int | None = None
@@ -80,7 +81,7 @@ class DetalleVentaItem(BaseModel):
 class VentaCreateRequest(BaseModel):
     """Cuerpo para registrar una venta."""
 
-    id_cliente: int | None = None
+    id_cliente: IdSQL | None = None
     metodo_pago: str
     pago_recibido: float | None = None
     total_esperado: Decimal | None = Field(default=None, ge=0, decimal_places=2)
@@ -127,7 +128,7 @@ MAX_LONGITUD_FACTURA = 500
 class DetalleCompraItem(BaseModel):
     """Partida de una compra."""
 
-    id_producto: int
+    id_producto: IdSQL
     cantidad: CantidadEntera
     costo: ImporteFinito
     tipo_unidad_compra: str = "pieza"
@@ -147,7 +148,7 @@ class DetalleCompraItem(BaseModel):
 class CompraCreateRequest(BaseModel):
     """Cuerpo para registrar una compra."""
 
-    id_proveedor: int
+    id_proveedor: IdSQL
     a_credito: bool = Field(default=False, strict=True)
     numero_factura: str | None = Field(default=None, max_length=MAX_LONGITUD_FACTURA)
     detalle: list[DetalleCompraItem]
@@ -186,11 +187,6 @@ def _exigir_granel_migrado(unidad_medida: str | None) -> None:
                 "antes de vender o comprar productos a granel."
             ),
         )
-
-
-def _validar_producto(id_producto: int) -> None:
-    if id_producto <= 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="id_producto no válido.")
 
 
 def _precio_positivo(precio: Any) -> Decimal:
@@ -267,6 +263,29 @@ def _dato_promocion(promo: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+@router.get("/api/ventas/favoritos")
+def favoritos(user: Cajero):
+    return json.loads(ajustes.get_app_setting(f"favoritos.{user['id_empleado']}") or "[]")
+
+
+@router.put("/api/ventas/favoritos/{producto}")
+def marcar_favorito(producto: IdSQL, marcado: bool, user: Cajero):
+    clave = f"favoritos.{user['id_empleado']}"
+    with db.sql_cursor(commit=True) as cur:
+        valor = cur.execute("SELECT valor FROM dbo.app_config WITH (UPDLOCK,HOLDLOCK) WHERE clave=?", clave).fetchval()
+        ids = json.loads(valor or "[]")
+        if marcado and producto not in ids:
+            if not cur.execute("SELECT 1 FROM dbo.producto WHERE id_producto=? AND activo=1 AND eliminado=0",
+                               producto).fetchval():
+                raise HTTPException(404, "Actualiza el catálogo. El producto no está disponible.")
+            ids.insert(0, producto)
+            del ids[12:]
+        elif not marcado and producto in ids:
+            ids.remove(producto)
+        ajustes.guardar_ajuste(cur, clave, json.dumps(ids))
+        return ids
+
+
 @router.get("/api/ventas/productos-para-carrito")
 def productos_para_carrito(
     _user: Annotated[
@@ -289,7 +308,7 @@ def productos_para_carrito(
 
 @router.get("/api/ventas/promociones-activas")
 def promociones_activas(
-    id_producto: int,
+    id_producto: Annotated[int, Field(gt=0, le=2147483647)],
     cantidad: int,
     _user: Annotated[
         dict[str, Any], Depends(require_any_permission("puede_ver_ventas", "puede_crear_ventas"))
@@ -586,7 +605,6 @@ def _procesar_venta(request, user, *, cotizar=False):
     # Agrupa por producto: stock y promoción se evalúan sobre el total, no por partida.
     agrupado: dict[int, dict[str, Any]] = {}
     for item in request.detalle:
-        _validar_producto(item.id_producto)
         precio_ui = _precio_positivo(item.precio)
         actual = agrupado.get(item.id_producto)
         if actual is None:
@@ -693,10 +711,6 @@ def _procesar_venta(request, user, *, cotizar=False):
             cambio = centavos(cambio)
 
             id_cliente = request.id_cliente
-            if id_cliente is not None and id_cliente <= 0:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST, detail="id_cliente no válido."
-                )
             if id_cliente is None:
                 cur.execute(
                     "SELECT TOP 1 id_cliente FROM dbo.cliente "
@@ -777,6 +791,25 @@ def ticket_venta(
     return {"html": html, "resumen": "\n".join(resumen)}
 
 
+@router.get("/api/ventas/{id_venta}/ticket/qr")
+def ticket_qr(id_venta: int, user: Annotated[dict[str, Any], Depends(require_permission("puede_ver_ventas"))],
+              parte: int = 1):
+    texto = ticket_venta(id_venta, user)["resumen"]
+    fragmentos = []
+    actual = ""
+    for linea in texto.splitlines(keepends=True):
+        if actual and len((actual + linea).encode()) > 650:
+            fragmentos.append(actual)
+            actual = ""
+        actual += linea
+    if actual:
+        fragmentos.append(actual)
+    if not 1 <= parte <= len(fragmentos):
+        raise HTTPException(404, "No existe esa parte del ticket.")
+    prefijo = f"Ticket #{id_venta} · {parte}/{len(fragmentos)}\n" if len(fragmentos) > 1 else ""
+    return {"qr": cobros.generar_qr(prefijo + fragmentos[parte-1]), "total": len(fragmentos)}
+
+
 @router.post("/api/compras")
 def crear_compra(
     request: CompraCreateRequest,
@@ -811,7 +844,6 @@ def crear_compra(
                     raise HTTPException(422, "Indica el lote y la caducidad juntos o deja ambos en blanco.")
                 if item.caducidad and item.caducidad < fechas.get_cdmx_now_naive().date():
                     raise HTTPException(422, "No se puede recibir un lote caducado en una compra.")
-                _validar_producto(item.id_producto)
                 costo_ui = _decimal_finito(item.costo, "El costo")
                 if costo_ui <= 0:
                     raise HTTPException(
@@ -919,14 +951,14 @@ class ProductoRapidoRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    nombre: str = Field(min_length=1, max_length=200)
-    codigo_barras: str = Field(min_length=1, max_length=50)
-    marca: str | None = Field(default=None, max_length=100)
-    id_categoria: int | None = None
+    nombre: NombreProducto = Field(min_length=1)
+    codigo_barras: CodigoBarras = Field(min_length=1)
+    marca: MarcaProducto | None = None
+    id_categoria: IdSQL | None = None
     unidad_medida: str = "pieza"
     precio_compra: float = Field(default=0.0, ge=0, lt=10**10, multiple_of=0.01)
     precio_venta: float = Field(gt=0, multiple_of=0.01)
-    stock: int = Field(default=1, ge=0, le=2147483647)
+    stock: StockInicial = 1
 
 
 def _categoria_para_producto_rapido(id_categoria: int | None) -> int:

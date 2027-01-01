@@ -105,7 +105,7 @@ export function FinanzasPage() {
       </div>
       <SectionCard titulo="Resultado del período" subtitulo="El flujo incluye los cobros electrónicos en la fecha de venta y las comisiones al conciliar. Excluye traspasos internos de efectivo.">
         <dl className="grid grid-cols-2 gap-4 p-5 text-sm md:grid-cols-3 xl:grid-cols-5">
-          {Object.entries({ ventas: 'Ventas netas', costo: 'Costo de lo vendido', mermas: 'Mermas', gastos: 'Gastos', comisiones: 'Comisiones',
+          {Object.entries({ ventas: 'Ventas netas', costo: 'Costo de lo vendido', mermas: 'Mermas', gastos: 'Gastos', comisiones: 'Comisiones pagadas', comisiones_recargas: 'Comisiones por recargas',
             cobrado: 'Ventas cobradas netas', abonos: 'Abonos recibidos', compras_contado: 'Compras de contado', pagos_proveedor: 'Pagos a proveedores',
           }).map(([k, etiqueta]) => <div key={k}><dt className="text-xs text-slate-500">{etiqueta}</dt><dd className="font-semibold">{dinero(r[k])}</dd></div>)}
         </dl>

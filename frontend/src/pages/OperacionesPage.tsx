@@ -151,6 +151,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
     esVenta && modalAbierto && idCliente ? '/api/ventas/monedero/' + idCliente : null,
   )
   const pedidos = useApi<Pedido[]>(esCompra ? '/api/compras/pedidos' : null)
+  const [porLectura, modoLectura] = useState(false)
   const [recepcion, recibir] = useState<Pedido | null>(null)
   const [crearPedido, programar] = useState(false)
   const [xml, vincular] = useState<FacturaXML | null>(null)
@@ -230,6 +231,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
 
   function limpiarCompra() {
     recibir(null)
+    modoLectura(false)
     programar(false)
     vincular(null)
     setIdProveedor('')
@@ -248,7 +250,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
     setError('')
     recibir(pedido)
     setIdProveedor(String(pedido.id_proveedor))
-    setItems(lineas)
+    setItems(porLectura ? [] : lineas)
   }
 
   function limpiarFormulario() {
@@ -422,6 +424,14 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
         ? Math.min(250, Math.max(1, producto.stock))
         : 250
       : 1
+    const pendienteOrden = recepcion?.detalle.find(d => d.id_producto === producto.id)
+    if (recepcion) {
+      const actual = items.find(i => i.idProducto === producto.id)
+      if (!pendienteOrden || pendienteOrden.unidad !== producto.unidadMedida)
+        return setError('Este producto o unidad no corresponde a la orden.')
+      if (((actual?.cantidad ?? 0) + cantidadInicial) * (actual?.piezasPorUnidad ?? 1) > pendienteOrden.solicitado - pendienteOrden.recibido)
+        return setError('La lectura supera lo pendiente de ' + producto.nombre + '. Revisa las cantidades.')
+    }
     setItems((actuales) => {
       const existente = actuales.find((item) => item.idProducto === producto.id)
       if (existente) {
@@ -438,7 +448,9 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
             : item,
         )
       }
-      return [...actuales, partida(producto, cantidadInicial, esVenta)]
+      const nueva = partida(producto, cantidadInicial, esVenta)
+      if (pendienteOrden) nueva.precio = pendienteOrden.costo
+      return [...actuales, nueva]
     })
   }
 
@@ -489,6 +501,11 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
       }
       if (!Number.isInteger(item.cantidad) || !Number.isInteger(item.piezasPorUnidad) || item.piezasPorUnidad < 1) {
         return `Revisa las cantidades enteras de "${item.nombre}".`
+      }
+      if (recepcion) {
+        const linea = recepcion.detalle.find(d => d.id_producto === item.idProducto)
+        if (!linea || item.cantidad * item.piezasPorUnidad > linea.solicitado - linea.recibido)
+          return 'La cantidad de ' + item.nombre + ' supera lo pendiente en la orden.'
       }
       if (!Number.isFinite(item.precio) || item.precio <= 0) {
         return `El ${esVenta ? 'precio' : 'costo'} de "${item.nombre}" debe ser mayor a 0.`
@@ -897,6 +914,9 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                   <input type="checkbox" checked={crearPedido} onChange={e => { programar(e.target.checked); limpiarAdjunto() }} /> Guardar como orden de compra · recibir después
                 </label>}
                 {!items.length && !crearPedido && !xml && !recepcion && <>
+                  {pedidos.data?.some(pendiente) && <label className="block">
+                    <input type="checkbox" checked={porLectura} onChange={e => modoLectura(e.target.checked)} /> Recibir con lector · empezar en cero
+                  </label>}
                   {pedidos.data?.some(pendiente) && <label className="block"><span className="label">Recibir orden de compra</span>
                     <select className="input" disabled={productos.loading} value="" onChange={e => cargarOrden(Number(e.target.value))}>
                       <option value="">Compra sin orden</option>
@@ -909,7 +929,19 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                     setItems(lineas.map(l => ({ ...partida(l.producto, l.cantidad, false), precio: l.precio })))
                   }} />
                 </>}
-                {recepcion && <p className="rounded-xl bg-brand-50 p-3 text-sm">Orden #{recepcion.id_pedido} · Modifica cantidades y quita lo que aún no llegó. El resto quedará pendiente.</p>}
+                {recepcion && <div className="rounded-xl bg-brand-50 p-3 text-sm">
+                  <strong>Orden #{recepcion.id_pedido} · Recibido ahora / pendiente de entrega</strong>
+                  <p>{porLectura ? 'Escanea cada pieza. Para granel, ajusta el peso en el carrito.' : 'Quita lo que aún no llegó.'} Los faltantes quedarán pendientes.</p>
+                  <ul className="mt-2 max-h-36 overflow-auto">
+                    {recepcion.detalle.filter(d => d.recibido < d.solicitado).map(d => {
+                      const item = items.find(i => i.idProducto === d.id_producto)
+                      const capturado = item ? item.cantidad * item.piezasPorUnidad : 0
+                      const saldo = d.solicitado - d.recibido
+                      return <li key={d.id_producto}>{d.nombre} · {capturado} / {saldo} {d.unidad === 'granel' ? 'g' : 'pzas'}
+                        {capturado > saldo ? ' · Exceso' : capturado === saldo ? ' · Completo' : ' · Faltan ' + (saldo - capturado)}</li>
+                    })}
+                  </ul>
+                </div>}
                 {xml && <p className="rounded-xl bg-brand-50 p-3 text-sm">XML de {xml.nombre_emisor} · {xml.emisor} · Total esperado {dinero(xml.total)}. Confirma que el proveedor corresponde al emisor.</p>}
               </>}
               {borrador.revision > 0 && <p className="rounded-xl bg-brand-50 p-3 text-sm">
@@ -1148,6 +1180,7 @@ function OperacionPage({ tipo }: { tipo: 'ventas' | 'compras' }) {
                 error={productos.error}
                 items={items}
                 esCompra={esCompra}
+                recepcionPorLector={!!recepcion && porLectura}
                 onAgregar={agregarProducto}
                 onCambiarCantidad={cambiarCantidad}
                 onCambiarPrecio={cambiarPrecio}

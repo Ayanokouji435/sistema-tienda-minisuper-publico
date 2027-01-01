@@ -59,6 +59,29 @@ def xml_con_iva(iva="4.00", global_iva="4.00", base_global="25.00"):
 
 
 class EntradaCajaTest(unittest.TestCase):
+    def test_alta_y_catalogo_respetan_los_limites_de_producto(self):
+        datos = dict(nombre="A" * 160, marca="B" * 80, codigo_barras="1" * 40,
+                     precio_venta=10, stock=0)
+        for modelo in (catalogos.ProductoPayload, ventas.ProductoRapidoRequest):
+            modelo(**datos)
+            for campo in ("nombre", "marca", "codigo_barras"):
+                with self.subTest(modelo=modelo, campo=campo), self.assertRaises(ValidationError):
+                    modelo(**{**datos, campo: datos[campo] + "X"})
+            for stock in (True, -1, 1.5, 2147483648):
+                with self.subTest(modelo=modelo, stock=stock), self.assertRaises(ValidationError):
+                    modelo(**{**datos, "stock": stock})
+        for campo, limite in (("ubicacion", 100), ("contenido_neto", 50)):
+            with self.subTest(campo=campo), self.assertRaises(ValidationError):
+                catalogos.ProductoPayload(**{campo: "X" * (limite + 1)})
+
+    def test_identificador_invalido_no_llega_a_la_caja(self):
+        for valor in (True, 0, -1, 2147483648, 10**22):
+            for modelo, campos in ((ventas.DetalleVentaItem, {"precio": 5}),
+                                   (ventas.DetalleCompraItem, {"costo": 3}),
+                                   (carritos.Partida, {})):
+                with self.subTest(modelo=modelo, valor=valor), self.assertRaises(ValidationError):
+                    modelo(id_producto=valor, cantidad=1, **campos)
+
     def test_impuestos_conciliados_por_grupo_en_ventas_y_compras(self):
         from backend.routers import pedidos_router as pedidos
 
@@ -565,6 +588,68 @@ class CajaSQLTest(unittest.TestCase):
                                               prefijo="TEST", cp="01234", serie="MS"), self.user)
         return servicios
 
+    def test_recarga_rechazada_y_catalogo_ambiguo(self):
+        servicios = self._cuenta_servicios("ALISTAE")
+        for url in ("http://ejemplo.test", "https://user:clave@ejemplo.test", "https://ejemplo.test/?token=abc",
+                    "https://ejemplo.test:70000", "https://ejemplo.test/../aplicacion"):
+            with self.assertRaises(HTTPException):
+                servicios.configurar(servicios.Cuenta(canal="ALISTAE", modo="PRODUCCION", url=url,
+                                                      secreto="token-prueba"), self.user)
+        cuenta = servicios.Cuenta(canal="ALISTAE", modo="PRODUCCION", usuario="demo", prefijo="TEST",
+                                  secreto="a"*32, celulares="TEL, MOV", comision="2.25")
+        revision = servicios.configurar(cuenta, self.user)["revision"]
+        datos = servicios.Servicio(operacion=uuid4(), sku="TEL", referencia="1234567890", importe=50,
+                                   revision=revision, comision="2.25")
+        catalogo = [dict(sku="TEL", amount=0, description="Tiempo aire")]
+        with patch.object(pasarelas, "_api", return_value=catalogo*2), self.assertRaises(HTTPException):
+            servicios.enviar(datos, self.user)
+        def responder(proveedor, secreto, ruta, cuerpo=None):
+            if ruta.endswith("getProducts"):
+                return catalogo
+            self.assertEqual(Decimal(cuerpo["amount"]), 50)
+            return dict(code="21", id=cuerpo["id"])
+        antes = self.resumen()
+        with patch.object(pasarelas, "_api", side_effect=responder):
+            self.assertEqual(servicios.enviar(datos, self.user)["estado"], "RECHAZADO")
+        self.assertEqual(self.resumen(), antes)
+        self.assertEqual(caja.saldo(self.cur, self.turno), Decimal("100.29"))
+
+    def test_recargas_servidor_propio_cambio_y_recuperacion(self):
+        servicios = self._cuenta_servicios("ALISTAE")
+        cuenta = servicios.Cuenta(canal="ALISTAE", modo="PRODUCCION", url="https://ejemplo.test/api",
+                                  secreto="token-prueba", comision="3.50")
+        revision = servicios.configurar(cuenta, self.user)["revision"]
+        self.assertEqual(servicios.historial(self.ajeno)["url"], "")
+        datos = servicios.Servicio(operacion=uuid4(), sku="TEL", importe=50, referencia="5555555555",
+                                   revision=revision, comision="3.50")
+        datos.revision = servicios.configurar(cuenta, self.user)["revision"]
+        catalogo = [dict(sku="TEL", amount="50", description="Telefonía")]
+        antes = self.resumen()
+        with patch.object(servicios.servidor, "solicitar", return_value=catalogo):
+            for cambio in ({"referencia": "12345"}, {"comision": 0}):
+                with self.assertRaises(HTTPException):
+                    servicios.enviar(datos.model_copy(update=cambio), self.user)
+        with patch.object(servicios.servidor, "solicitar", side_effect=[catalogo, HTTPException(502), None]) as api:
+            with self.assertRaises(HTTPException):
+                servicios.enviar(datos.model_copy(update={"revision": revision}), self.user)
+            self.assertEqual(servicios.enviar(datos, self.user)["estado"], "PENDIENTE")
+            self.assertEqual([c.args[1] for c in api.call_args_list], ["/getProducts", "/doTransaction", "/query"])
+            envio, consulta = api.call_args_list[1:]
+            folio = envio.kwargs["clave"]
+            self.assertEqual(consulta.args[2], {"id": folio})
+            self.assertEqual(envio.args[2], dict(id=folio, sku="TEL", reference=datos.referencia, amount="50.00"))
+        with self.assertRaises(HTTPException):
+            servicios.configurar(cuenta, self.user)
+        respuesta = dict(id=folio, product="TEL", reference=datos.referencia, amount="50", code="00",
+                         auth="1234", transaction="ok")
+        with patch.object(servicios.servidor, "solicitar", return_value=respuesta):
+            self.assertEqual(servicios.consultar(datos.operacion, self.user)["estado"], "APROBADO")
+        servicios._resolver(datos.operacion, self.user, respuesta)
+        self.assertEqual(caja.saldo(self.cur, self.turno), Decimal("153.79"))
+        despues = self.resumen()
+        for campo in ("utilidad", "flujo", "comisiones_recargas"):
+            self.assertAlmostEqual(despues[campo] - antes[campo], 3.50)
+
     def test_servicio_respuesta_perdida_y_confirmacion_unica(self):
         servicios = self._cuenta_servicios("ALISTAE")
         datos = servicios.Servicio(operacion=uuid4(), sku="PRUEBA", referencia="5555555555", importe=20)
@@ -1006,6 +1091,36 @@ class CajaSQLTest(unittest.TestCase):
         self.assertEqual(ventas.crear_venta(req, self.user)["total"], 20)
         self.assertEqual(self.stock(), 3)
 
+    def test_estancados_y_demanda_por_dia_de_semana(self):
+        from backend.routers import precios_router
+        self.cur.execute("UPDATE producto SET creado_en=DATEADD(day,-95,?),stock_minimo=0 WHERE id_producto=?",
+                         get_cdmx_now_naive(), self.producto)
+        def sin_ventas():
+            return [f for f in precios_router.consultar(self.user)["estancados"] if f["producto"] == self.ref]
+        self.assertEqual(sin_ventas()[0]["dias_sin_venta"], 95)
+        ventas.crear_venta(ventas.VentaCreateRequest(
+            metodo_pago="EFECTIVO", pago_recibido=30, detalle=self.detalle, intento_caja=uuid4()
+        ), self.user)
+        self.assertFalse(sin_ventas())
+        self.cur.execute("UPDATE venta SET fecha=DATEADD(day,-7,fecha) WHERE id_venta IN "
+                         "(SELECT id_venta FROM detalle_venta WHERE id_producto=?)", self.producto)
+        tabla = abasto.reposicion(self.user, 90)
+        fila = next(f for f in tabla["rows"] if f[0] == self.ref)
+        valores = dict(zip(tabla["columns"], fila))
+        self.assertEqual((valores["demanda_prevista"], valores["sugerido"]), (7, 4))
+        from backend.routers import pedidos_router
+        proveedor = self.cur.execute("INSERT proveedor(nombre) OUTPUT INSERTED.id_proveedor VALUES (?)", self.ref).fetchval()
+        pedidos_router.guardar_pedido(self.cur, uuid4(), proveedor, self.empleado,
+                                       [dict(id_producto=self.producto, cantidad=3, costo=9)])
+        fila = next(f for f in abasto.reposicion(self.user, 90)["rows"] if f[0] == self.ref)
+        self.assertEqual(fila[-1], 1)
+        self.cur.execute("UPDATE venta SET fecha=DATEADD(day,-357,fecha) WHERE id_venta IN "
+                         "(SELECT id_venta FROM detalle_venta WHERE id_producto=?)", self.producto)
+        self.assertFalse(any(f[0] == self.ref for f in abasto.reposicion(self.user, 90)["rows"]))
+        fila = next(f for f in abasto.reposicion(self.user, 90, True)["rows"] if f[0] == self.ref)
+        valores = dict(zip(tabla["columns"], fila))
+        self.assertEqual((valores["temporada_anterior"], valores["demanda_prevista"], valores["sugerido"]), (2, 1, 0))
+
     def test_margen_con_costo_historico_y_meta(self):
         from backend.routers import analisis_router as analisis
 
@@ -1022,6 +1137,9 @@ class CajaSQLTest(unittest.TestCase):
         self.assertEqual(datos["meta"], 200)
         self.assertTrue(datos["horas"])
         self.assertEqual(len(datos["proyeccion"]), 7)
+        self.assertEqual(len(datos["proyeccion_30"]), 30)
+        self.assertEqual(datos["proyeccion_30"][:7], datos["proyeccion"])
+        self.assertEqual(datos["proyeccion_30"][28]["previsto"], datos["proyeccion"][0]["previsto"])
         lunes, domingo = analisis.periodo_cerrado(hoy, "SEMANAL")
         self.assertEqual((lunes.weekday(), domingo.weekday(), (domingo-lunes).days), (0, 6, 6))
         self.assertLess(domingo, hoy)
@@ -1247,6 +1365,8 @@ class CajaSQLTest(unittest.TestCase):
         vencido = asignar("A", -1, 2, 5)
         tardio = asignar("B", 80, 2, 3)
         temprano = asignar("C", 1, 1, 1)
+        ofertas = {f["id_lote"]: f.get("descuento_sugerido") for f in abasto.consultar(self.user)["lotes"]}
+        self.assertEqual((ofertas[vencido], ofertas[temprano], ofertas[tardio]), (None, 30, None))
         with self.assertRaises(HTTPException):
             asignar("C", 1, 1, 1)
         req = ventas.VentaCreateRequest(metodo_pago="EFECTIVO", pago_recibido=100, detalle=self.detalle)
@@ -1265,6 +1385,11 @@ class CajaSQLTest(unittest.TestCase):
         self.assertEqual(self.stock(), 1)
         tabla = abasto.perdidas(self.user)["tabla"]
         self.assertEqual(next(f for f in tabla["rows"] if f[1] == self.ref)[-1], 6.3)
+        from backend.routers import analisis_router
+        analisis = analisis_router.analizar(hoy.isoformat(), hoy.isoformat(), self.user)
+        margen = next(m for m in analisis["margenes"] if m["grupo"] == "productos" and m["nombre"] == self.ref)
+        self.assertEqual(margen["mermas"], 6.3)
+        self.assertAlmostEqual(margen["utilidad_tras_mermas"], margen["utilidad"] - 6.3)
         filas = abasto.reposicion(self.user)["rows"]
         self.assertEqual(next(f for f in filas if f[0] == self.ref)[-1], 7)
         self.assertNotIn("total", abasto.perdidas(self.ajeno))
@@ -1441,6 +1566,9 @@ class CajaSQLTest(unittest.TestCase):
         self.assertEqual((venta["total"], venta["cambio"], self.stock()), (22.52, 7.48, 499))
         folio = venta["id_venta"]
         html = tickets.build_sale_ticket_html(folio, "Caja")
+        qr = ventas.ticket_qr(folio, dict(self.user, nombre="Caja"))
+        self.assertEqual(qr["total"], 1)
+        self.assertTrue(qr["qr"].startswith("data:image/svg+xml;base64,"))
         self.assertIn("1.501 kg", html)
         self.assertIn("$22.52", html)
         linea = timbrado._partidas(self.cur, folio)[0]
@@ -1468,8 +1596,15 @@ class CajaSQLTest(unittest.TestCase):
             "Ventas netas": finanzas["ventas"], "Compras": vista["compras"]["total"], "Utilidad bruta": vista["utilidad"],
         })
         self.assertEqual(len(libro["Resumen"]._charts), 1)
-        self.assertIn((self.ref, 1.501, 22.52, "kg"), list(libro["Top ventas"].values))
         self.assertTrue(exportes._pdf_bytes("reporte", datos, dia, dia).startswith(b"%PDF"))
+
+        # Aísla la venta del ranking diario cuando ya hay diez productos con mayor importe.
+        fecha = self.cur.execute("SELECT DATEADD(day, 1, MAX(fecha)) FROM dbo.venta").fetchval()
+        self.cur.execute("UPDATE dbo.venta SET fecha=? WHERE id_venta=?", fecha, folio)
+        dia = fecha.date().isoformat()
+        datos = exportes._recoger_datos("ventas", dia, dia)
+        libro = exportes._construir_workbook("ventas", datos, dia, dia)
+        self.assertIn((self.ref, 1.501, 22.52, "kg"), list(libro["Top ventas"].values))
 
     def test_inventario_compartido_respeta_filtros_y_stock_oculto(self):
         cols, filas = inventario.productos(self.ref, "LOW")
@@ -1543,6 +1678,70 @@ class CajaSQLTest(unittest.TestCase):
             promo = ventas._mejor_promocion(self.cur, self.producto, cantidad, Decimal("12.50"), "pieza")
             self.assertEqual(promo["tipo"], tipo)
             self.assertEqual(promo["descuento_aplicado"], Decimal(importe))
+
+    def test_sincronizar_sucursales_sin_duplicar_inventario(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from cryptography.fernet import Fernet
+        from backend import red
+        from scripts import servidor_sucursales as central
+
+        origen = self.stock()
+        claves = {"Matriz": uuid4().hex, "Norte": uuid4().hex}
+        with TemporaryDirectory() as carpeta, patch.dict(os.environ, {
+            "MINISUPER_SUCURSALES": json.dumps(claves), "MINISUPER_ARCHIVO_RED": carpeta + "/red.db",
+        }), patch.object(pasarelas, "_cifrado", return_value=Fernet(Fernet.generate_key())):
+            def peticion(cuenta, ruta, datos, **kwargs):
+                self.assertEqual(ruta, "/sincronizar")
+                self.assertNotIn("empleado", datos)
+                credencial = central.HTTPAuthorizationCredentials(scheme="Bearer", credentials=cuenta["token"])
+                return central.sincronizar(red.Resumen(**datos), central.identificar(credencial)).model_dump(mode="json")
+
+            segunda = red.resumen()
+            segunda.productos[0].cantidad = 500
+            central.sincronizar(segunda, "Norte")
+            cuenta = red.Conexion(url="https://ejemplo.test", token=claves["Matriz"])
+            with patch.object(red.servidor, "solicitar", side_effect=peticion):
+                self.assertEqual(red.conectar(cuenta, self.user)["local"], "Matriz")
+                red.actualizar(self.user)
+            with patch.object(red.servidor, "solicitar", side_effect=HTTPException(502)), self.assertRaises(HTTPException):
+                red.actualizar(self.user)
+            sedes = red.estado(self.user)["red"].sedes
+            self.assertEqual([(s.sede, s.productos[0].cantidad) for s in sedes], [("Norte", 500)])
+            self.assertEqual(self.stock(), origen)
+            red.desconectar(self.user)
+            self.assertFalse(red.sincronizar())
+
+    def test_asistente_consultas_locales(self):
+        for pregunta, ruta in [("¿Cuánto gané ayer?", "/finanzas"), ("¿Qué comprar?", "/abasto"),
+                               ("¿Qué vence?", "/abasto"), ("Productos más vendidos del mes", "/reportes"),
+                               ("Pronóstico de 30 días", "/reportes"), ("Desconocido", "/control")]:
+            respuesta = panel.consultar(panel.Consulta(pregunta=pregunta), self.user)
+            self.assertEqual(respuesta["ruta"], ruta)
+            if "30" in pregunta:
+                self.assertEqual(respuesta["filas"][0]["días"], 30)
+
+    def test_favoritos_por_cajero(self):
+        self.assertEqual(ventas.marcar_favorito(self.producto, True, self.user), [self.producto])
+        self.assertEqual(ventas.favoritos(self.user), [self.producto])
+        self.assertEqual(ventas.favoritos(self.ajeno), [])
+        self.assertEqual(ventas.marcar_favorito(self.producto, False, self.user), [])
+
+    def test_precio_paquete_con_horario_nocturno(self):
+        ahora = get_cdmx_now_naive()
+        datos = dict(nombre=self.ref, tipo="PAQUETE", valor=20, hora_inicio="21:00", hora_fin="02:00",
+                     activa=True, id_producto=self.producto, cantidad_min=2, fecha_inicio=ahora.date(),
+                     fecha_fin=ahora.date())
+        with self.assertRaises(HTTPException):
+            catalogos.crear_registro("promociones", {**datos, "cantidad_min": 1}, self.user)
+        catalogos.crear_registro("promociones", datos, self.user)
+        for hora in (1, 2, 3, 20, 21, 23):
+            with patch.object(ventas.fechas, "get_cdmx_now_naive", return_value=ahora.replace(hour=hora, minute=0)):
+                promo = ventas._mejor_promocion(self.cur, self.producto, 5, Decimal("12.50"), "pieza")
+                if hora in (3, 20):
+                    self.assertIsNone(promo)
+                else:
+                    self.assertEqual(promo["descuento_aplicado"], 10)
 
     def test_promociones_por_grupo_completo_hora_local_y_sin_granel(self):
         hoy = get_cdmx_now_naive().date()
@@ -1716,6 +1915,8 @@ class CajaSQLTest(unittest.TestCase):
             "SELECT stock,stock_minimo,precio_venta FROM producto WHERE codigo_barras=?", codigo,
         ).fetchone()), (9, 2, Decimal("7.25")))
         etiquetas = carga.Etiquetas(productos=[vista.filas[0].id], copias=15)
+        self.assertTrue(carga.etiquetas(etiquetas, self.user).body.startswith(b"%PDF"))
+        etiquetas.formato = "grande"
         self.assertTrue(carga.etiquetas(etiquetas, self.user).body.startswith(b"%PDF"))
         hoja["F2"] = "=2+3"
         with self.assertRaises(HTTPException):

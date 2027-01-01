@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="es-MX">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob:; form-action 'none'">
+<title>Conteo físico · MiniSuper</title>
+<style>
+body{max-width:36rem;margin:auto;padding:1rem;background:#f6f8fa;color:#172b40;font:16px/1.45 system-ui}
+h1{font-size:1.4rem}button,input{box-sizing:border-box;border-radius:.65rem;padding:.75rem;font:inherit}
+input{width:100%;border:1px solid #889aaa}button{background:#125546;color:white;border:0;margin-top:.6rem}
+li{padding:.5rem;background:white;margin:.5rem 0}li button{margin-left:.5rem;background:#614151}ul{padding:0;list-style:none}
+</style>
+<h1>Conteo físico · MiniSuper</h1>
+<p>Fotografía el código de barras o escríbelo. Introduce piezas o gramos. La foto se procesa en este dispositivo.</p>
+<label>Leer con cámara<input type="file" id="foto" accept="image/*" capture="environment"></label>
+<form>
+<label>Código<input id="codigo" required maxlength="40" autocomplete="off"></label>
+<label>Cantidad a sumar<input id="cantidad" type="number" min="1" max="2147483647" step="1" value="1" required></label>
+<button>Agregar al conteo</button>
+</form>
+<p role="status"></p>
+<button id="guardar" disabled>Descargar conteo</button>
+<p>Guarda el archivo antes de cerrar y llévalo a Conteo físico para revisar las diferencias.</p>
+<ul></ul>
+<script>
+const campo = document.querySelector('#codigo')
+const cantidad = document.querySelector('#cantidad')
+const aviso = document.querySelector('[role=status]')
+const guardar = document.querySelector('#guardar')
+const filas = new Map()
+document.querySelector('#foto').onchange = async e => {
+  const foto = e.target.files[0]
+  e.target.value = ''
+  if (!foto) return
+  campo.value = ''
+  aviso.textContent = 'Leyendo…'
+  let imagen
+  try {
+    imagen = await createImageBitmap(foto)
+    const codigos = await new BarcodeDetector().detect(imagen)
+    if (codigos.length !== 1 || codigos[0].rawValue.length > 40) throw Error()
+    campo.value = codigos[0].rawValue
+    aviso.textContent = 'Verifica el código y la cantidad antes de agregar.'
+  } catch {
+    aviso.textContent = 'No se pudo leer un código único. Usa un navegador compatible con BarcodeDetector o escribe el código.'
+  } finally { imagen?.close() }
+}
+function actualizar() {
+  const lista = document.querySelector('ul')
+  lista.replaceChildren()
+  guardar.disabled = filas.size === 0
+  for (const [codigo, total] of filas) {
+    const fila = document.createElement('li')
+    fila.textContent = codigo + ' · ' + total
+    const quitar = document.createElement('button')
+    quitar.textContent = 'Quitar'
+    quitar.onclick = () => { filas.delete(codigo); actualizar() }
+    fila.append(quitar)
+    lista.prepend(fila)
+  }
+}
+document.querySelector('form').onsubmit = e => {
+  e.preventDefault()
+  const codigo = campo.value.trim()
+  const acumulado = (filas.get(codigo) || 0) + cantidad.valueAsNumber
+  if (!codigo || acumulado > 2147483647 || (!filas.has(codigo) && filas.size >= 500)) {
+    aviso.textContent = 'Revisa el código y la cantidad. Máximo 500 productos.'
+    return
+  }
+  filas.set(codigo, acumulado)
+  campo.value = ''
+  cantidad.value = '1'
+  aviso.textContent = 'Agregado · ' + codigo + ' · Total ' + acumulado
+  actualizar()
+}
+guardar.onclick = () => {
+  const enlace = document.createElement('a')
+  enlace.href = URL.createObjectURL(new Blob([JSON.stringify(Array.from(filas))], {type:'application/json'}))
+  enlace.download = 'conteo.json'
+  enlace.click()
+  setTimeout(() => URL.revokeObjectURL(enlace.href), 5000)
+}
+</script>
+</html>

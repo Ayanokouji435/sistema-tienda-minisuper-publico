@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import db
 from .fechas import get_cdmx_now_naive
+from .schemas import IdSQL
 
 
 class Referencia(BaseModel):
@@ -17,7 +18,7 @@ class Referencia(BaseModel):
 
 class Partida(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    id_producto: int = Field(gt=0, strict=True)
+    id_producto: IdSQL
     cantidad: int = Field(gt=0, le=2147483647, strict=True)
 
 
@@ -25,7 +26,7 @@ class Borrador(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
     revision: int = Field(ge=0, strict=True)
-    cliente: int | None = Field(default=None, gt=0)
+    cliente: IdSQL | None = None
     detalle: list[Partida] = Field(min_length=1, max_length=500)
 
 

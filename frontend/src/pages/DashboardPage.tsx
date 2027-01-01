@@ -21,6 +21,7 @@ import { useApi } from '../api/useApi'
 import { useAuth } from '../auth/AuthContext'
 import { DataTable } from '../components/ui/DataTable'
 import { KpiCard } from '../components/ui/KpiCard'
+import { Asistente } from '../components/Asistente'
 import { SectionCard } from '../components/ui/SectionCard'
 import { ErrorState, LoadingState } from '../components/ui/Status'
 import type { TableData } from '../types'
@@ -144,6 +145,7 @@ export function DashboardPage() {
         </div>
       </section>
 
+      {esDueno && <Asistente />}
       {esDueno && data.avisos && Object.values(data.avisos).some(n => n > 0) && (
         <section className="card p-4 text-sm" aria-labelledby="avisos-tienda">
           <h2 id="avisos-tienda" className="mb-2 font-semibold">Pendientes de la tienda</h2>

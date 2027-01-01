@@ -1,6 +1,8 @@
 /** Selector de productos + carrito editable, reutilizable para ventas y compras. */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { PackageSearch, Plus, Search, ShoppingCart, Trash2 } from 'lucide-react'
+import { useApi } from '../../api/useApi'
+import { useAccion } from '../../api/useAccion'
+import { Star, PackageSearch, Plus, Search, ShoppingCart, Trash2 } from 'lucide-react'
 import client from '../../api/client'
 import { useAuthOpcional } from '../../auth/AuthContext'
 import { dinero } from '../../utils/csv'
@@ -89,6 +91,7 @@ interface CartPanelProps {
   /** Opcional: recarga el catálogo después de un alta rápida. */
   onRecargarProductos?: () => void
   /** Cambia tras guardar: limpia la búsqueda y reenfoca el lector (like `_reset_capture_after_save`). */
+  recepcionPorLector?: boolean
   resetKey?: number
   puntos?: number
 }
@@ -107,10 +110,21 @@ export function CartPanel({
   onVaciar,
   onPromocion,
   onRecargarProductos,
+  recepcionPorLector = false,
   resetKey = 0,
   puntos = 0,
 }: CartPanelProps) {
   const auth = useAuthOpcional()
+  const favoritos = useApi<number[]>(esCompra ? null : '/api/ventas/favoritos')
+  const marcar = useAccion()
+  const accesos = (favoritos.data ?? []).map(id => productos.find(p => p.id === id))
+    .filter((p): p is ProductoCarrito => !!p)
+  function alternar(id: number) {
+    void marcar.ejecutar(async () => {
+      await client.put('/api/ventas/favoritos/' + id, null, { params: { marcado: !favoritos.data?.includes(id) } })
+      favoritos.reload()
+    })
+  }
   const rol = String(auth?.user?.rol ?? '').trim().toUpperCase()
   const puedeEditarPrecio = rol === 'DUENO' || rol === 'SUPERVISOR'
   const [busqueda, setBusqueda] = useState('')
@@ -182,7 +196,7 @@ export function CartPanel({
     const ahora = Date.now()
     const ultimo = ultimoEscaneo.current
     if (
-      ultimo.codigo.toLowerCase() === texto.toLowerCase() &&
+      !recepcionPorLector && ultimo.codigo.toLowerCase() === texto.toLowerCase() &&
       ahora - ultimo.tiempo < 800
     ) {
       return
@@ -199,7 +213,7 @@ export function CartPanel({
       setCodigoAltaRapida(texto)
       return
     }
-    if (productosFiltrados.length === 1) {
+    if (!recepcionPorLector && productosFiltrados.length === 1) {
       agregarYEnfocar(productosFiltrados[0])
       return
     }
@@ -241,6 +255,15 @@ export function CartPanel({
     }
   }
 
+  const [minuto, actualizarMinuto] = useState(() => Math.floor(Date.now() / 60000))
+  const conVenta = !esCompra && items.length > 0
+  useEffect(() => {
+    if (!conVenta) return
+    const temporizador = window.setTimeout(() => actualizarMinuto(Math.floor(Date.now() / 60000)),
+      60050 - Date.now() % 60000)
+    return () => window.clearTimeout(temporizador)
+  }, [conVenta, minuto])
+
   // Al agregar o cambiar cantidad/precio se consulta la mejor promo vigente.
   // El servidor vuelve a validarla al guardar: aquí sólo se muestra.
   useEffect(() => {
@@ -248,7 +271,7 @@ export function CartPanel({
     const vigentes = new Set<number>()
     items.forEach((item) => {
       vigentes.add(item.idProducto)
-      const clave = `${item.cantidad}|${item.precio}|${item.esGranel ? 'g' : 'p'}|${item.unidadMedida}`
+      const clave = `${minuto}|${item.cantidad}|${item.precio}|${item.esGranel ? 'g' : 'p'}|${item.unidadMedida}`
       if (promosSolicitadas.current.get(item.idProducto) === clave) return
       promosSolicitadas.current.set(item.idProducto, clave)
       client
@@ -273,7 +296,7 @@ export function CartPanel({
     promosSolicitadas.current.forEach((_clave, idProducto) => {
       if (!vigentes.has(idProducto)) promosSolicitadas.current.delete(idProducto)
     })
-  }, [items, esCompra, onPromocion])
+  }, [items, esCompra, onPromocion, minuto])
 
   const total = totalCarrito(items)
   const piezas = items
@@ -312,6 +335,13 @@ export function CartPanel({
         <p className="mt-1 text-xs text-slate-500">
           {productos.length.toLocaleString('es-MX')} productos disponibles · Enter agrega el código leído
         </p>
+        {!esCompra && accesos.length > 0 && <div className="my-2 flex flex-wrap gap-1" aria-label="Mis favoritos">
+          {accesos.map(p => <button type="button" className="btn btn-ghost max-w-48 !py-1 !text-xs"
+            key={p.id} title={p.nombre + ' · ' + dinero(p.precioVenta)} disabled={p.stock <= 0}
+            onClick={() => agregarYEnfocar(p)}><Star className="h-3 w-3 shrink-0 fill-amber-400" />
+            <span className="truncate">{p.nombre}</span></button>)}
+        </div>}
+        {(marcar.error || favoritos.error) && <p role="alert">{marcar.error || favoritos.error}</p>}
         {mensajeEscaneo && (
           <p role="status" className="mt-1 text-xs font-semibold text-amber-700">
             {mensajeEscaneo}
@@ -359,6 +389,12 @@ export function CartPanel({
                         {dinero(producto.precioVenta)}{producto.esGranel && <small className="font-normal">/kg</small>}
                       </span>
                     )}
+                    {!esCompra && <button type="button" aria-label={'Favorito · ' + producto.nombre}
+                      aria-pressed={favoritos.data?.includes(producto.id) ?? false}
+                      title="Mis favoritos · se conservan los 12 últimos" disabled={marcar.ocupado || favoritos.loading || !favoritos.data}
+                      className="btn btn-ghost !p-2" onClick={() => alternar(producto.id)}>
+                      <Star className={'h-4 w-4 ' + (favoritos.data?.includes(producto.id) ? 'fill-amber-400' : '')} />
+                    </button>}
                     <button
                       type="button"
                       className="btn btn-ghost !px-2 !py-1.5"

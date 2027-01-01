@@ -105,12 +105,12 @@ def _actual(cur):
         "GROUP BY CAST(fecha AS date)", min(mes, hoy-timedelta(days=28)), hoy+timedelta(days=1),
     ).fetchall())
     proyeccion = []
-    for n in range(7):
+    for n in range(30):
         dia = hoy + timedelta(days=n)
-        muestra = [dias.get(dia-timedelta(weeks=i), 0) for i in range(1, 5)]
+        muestra = [dias.get(hoy+timedelta(days=n % 7, weeks=-i), 0) for i in range(1, 5)]
         proyeccion.append(dict(fecha=dia, previsto=centavos(sum(muestra, Decimal(0)) / 4)))
     return dict(meta=meta or 0, vendido=sum(v for dia,v in dias.items() if dia>=mes),
-                proyeccion=proyeccion, mes=mes, programas=db.registros(cur,
+                proyeccion=proyeccion[:7], proyeccion_30=proyeccion, mes=mes, programas=db.registros(cur,
                 "SELECT frecuencia,activo,inicio,fin,generado FROM dbo.reporte_periodico ORDER BY frecuencia"))
 
 
@@ -121,14 +121,23 @@ def analizar(desde: str, hasta: str, user: Administrador):
         datos = _actual(cur)
         datos["margenes"] = db.registros(cur, """
             DECLARE @desde date=?, @hasta date=DATEADD(day,1,CAST(? AS date));
+            WITH saldos AS (
+                SELECT id_producto, ventas, costo, estimadas, CAST(0 AS decimal(18,2)) merma
+                FROM dbo.costos_periodo(@desde,@hasta)
+                UNION ALL
+                SELECT id_producto,0,0,0,costo_perdida FROM dbo.inventario_ajuste
+                WHERE fecha>=@desde AND fecha<@hasta AND costo_perdida>0
+            )
             SELECT CASE WHEN GROUPING(p.id_producto)=0 THEN 'productos'
                         WHEN GROUPING(p.id_categoria)=0 THEN 'categorias' ELSE 'proveedores' END grupo,
                    CASE WHEN GROUPING(p.id_producto)=0 THEN MAX(p.nombre)
                         WHEN GROUPING(p.id_categoria)=0 THEN COALESCE(MAX(c.nombre),'Sin categoría')
                         ELSE COALESCE(MAX(pr.nombre),'Sin proveedor') END nombre,
                    SUM(l.ventas) ventas,SUM(l.costo) costo,
-                   SUM(l.ventas)-SUM(l.costo) utilidad, SUM(l.estimadas) partidas_estimadas
-            FROM dbo.costos_periodo(@desde,@hasta) l JOIN dbo.producto p ON p.id_producto=l.id_producto
+                   SUM(l.ventas-l.costo) utilidad, SUM(l.estimadas) partidas_estimadas,
+                   SUM(l.merma) mermas,
+                   SUM(l.ventas-l.costo-l.merma) utilidad_tras_mermas
+            FROM saldos l JOIN dbo.producto p ON p.id_producto=l.id_producto
             LEFT JOIN dbo.categoria c ON c.id_categoria=p.id_categoria
             LEFT JOIN dbo.proveedor pr ON pr.id_proveedor=p.id_proveedor_principal
             GROUP BY GROUPING SETS ((p.id_producto),(p.id_categoria),(p.id_proveedor_principal))

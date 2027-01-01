@@ -19,7 +19,7 @@ export interface OpcionCampo {
 export interface CampoForm {
   nombre: string
   etiqueta: string
-  tipo: 'texto' | 'numero' | 'fecha' | 'select' | 'checkbox' | 'password'
+  tipo: 'texto' | 'hora' | 'numero' | 'fecha' | 'select' | 'checkbox' | 'password'
   requerido?: boolean
   opciones?: OpcionCampo[]
   placeholder?: string
@@ -251,7 +251,7 @@ export function FormModal({
                     <input
                       id={id}
                       className={`input ${error ? 'border-rose-400' : ''} ${campo.readOnly ? 'cursor-not-allowed bg-slate-50 text-slate-500' : ''}`}
-                      type={campo.tipo === 'password' ? 'password' : campo.tipo === 'numero' ? 'number' : 'text'}
+                      type={campo.tipo === 'hora' ? 'time' : campo.tipo === 'password' ? 'password' : campo.tipo === 'numero' ? 'number' : 'text'}
                       inputMode={campo.tipo === 'fecha' ? 'numeric' : undefined}
                       step={campo.paso}
                       placeholder={campo.placeholder ?? (campo.tipo === 'fecha' ? 'dd/MM/yyyy' : undefined)}

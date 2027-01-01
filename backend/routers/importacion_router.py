@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 from io import BytesIO
-from typing import Annotated
+from typing import Annotated, Literal
 from zipfile import ZipFile
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
@@ -17,6 +17,7 @@ from .. import db, productos
 from ..auth import Administrador
 from ..branding import leer_marca
 from ..excel import MARINO, preparar_hoja
+from ..schemas import CodigoBarras, NombreProducto, StockInicial
 from ..utils import json_safe
 
 router = APIRouter(prefix="/api/abasto", tags=["importacion"])
@@ -26,13 +27,13 @@ Precio = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
 
 class Producto(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    codigo: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9./_-]{0,39}$")
-    nombre: str = Field(min_length=1, max_length=160)
+    codigo: CodigoBarras = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9./_-]*$")
+    nombre: NombreProducto = Field(min_length=1)
     categoria: str = Field(min_length=1, max_length=120)
     unidad: str = Field(pattern=r"^(pieza|granel)$")
     costo: Precio
     precio: Precio = Field(gt=0)
-    stock: int = Field(ge=0, le=2147483647, strict=True)
+    stock: StockInicial
     minimo: int = Field(ge=0, le=2147483647, strict=True)
 
 
@@ -195,6 +196,7 @@ def importar(datos: Importacion, user: Administrador):
 
 
 class Etiquetas(BaseModel):
+    formato: Literal["normal", "grande"] = "normal"
     productos: list[int] = Field(min_length=1, max_length=300)
     copias: int = Field(default=1, ge=1, le=30, strict=True)
 
@@ -214,26 +216,30 @@ def etiquetas(datos: Etiquetas, _user: Administrador):
     salida = BytesIO()
     pdf = Canvas(salida, pagesize=letter)
     pdf.setTitle("Etiquetas de productos")
+    grande = datos.formato == "grande"
+    por_hoja, alto, fuente = (10, 144, 24) if grande else (14, 102, 16)
     indice = 0
     for nombre, codigo, precio, unidad in filas:
         if not codigo or not codigo.isascii() or not codigo.isprintable():
             raise HTTPException(422, f"Revisa el código de barras de {nombre}.")
-        barras = Code128(codigo, barWidth=0.76, barHeight=34, quiet=True)
+        barras = Code128(codigo, barWidth=0.76, barHeight=50 if grande else 34, quiet=True)
         if barras.width > 267:
             raise HTTPException(422, f"El código de {nombre} excede el ancho de la etiqueta.")
         for _ in range(datos.copias):
-            if indice and indice % 14 == 0:
+            if indice and indice % por_hoja == 0:
                 pdf.showPage()
-            x, y = 24 + (indice%2)*282, 670 - ((indice%14)//2)*106
+            x, y = 24 + (indice%2)*282, 772 - alto - ((indice % por_hoja)//2)*(alto+4)
             pdf.setStrokeColorRGB(.78,.8,.85)
-            pdf.roundRect(x,y,278,102,5,stroke=1,fill=0)
+            pdf.roundRect(x,y,278,alto,5,stroke=1,fill=0)
             pdf.setFont("Helvetica-Bold", 11)
             titulo = nombre
             while pdf.stringWidth(titulo, "Helvetica-Bold", 11) > 254:
                 titulo = titulo[:-1]
-            pdf.drawCentredString(x+139,y+85,titulo if titulo==nombre else titulo.rstrip()+"...")
-            pdf.setFont("Helvetica-Bold", 16)
-            pdf.drawCentredString(x+139,y+64,f"${precio:,.2f}" + (" / kg" if unidad=="granel" else ""))
+            pdf.drawCentredString(x+139,y+alto-17,titulo if titulo==nombre else titulo.rstrip()+"...")
+            texto = f"${precio:,.2f}" + (" / kg" if unidad=="granel" else "")
+            tamano = min(fuente, 254 / pdf.stringWidth(texto, "Helvetica-Bold", 1))
+            pdf.setFont("Helvetica-Bold", tamano)
+            pdf.drawCentredString(x+139,y+(90 if grande else 64),texto)
             barras.drawOn(pdf,x+(278-barras.width)/2,y+23)
             pdf.setFont("Helvetica", 10)
             pdf.drawCentredString(x+139,y+9,codigo)

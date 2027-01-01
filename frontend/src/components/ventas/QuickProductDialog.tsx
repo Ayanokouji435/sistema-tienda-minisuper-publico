@@ -70,7 +70,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
         unidad_medida: unidad,
         precio_compra: Number(precioCompra || 0),
         precio_venta: precio,
-        stock: Math.max(0, Math.round(Number(stock || 0))),
+        stock: Number(stock),
       }
       if (idCategoria) body.id_categoria = Number(idCategoria)
       const { data } = await client.post<ProductoCreado>('/api/ventas/productos-rapidos', body)
@@ -116,7 +116,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
           <BotonCerrar onCerrar={onCerrar} guardando={guardando} />
         </header>
 
-        <form onSubmit={guardar} className="flex min-h-0 flex-1 flex-col" noValidate>
+        <form onSubmit={guardar} className="flex min-h-0 flex-1 flex-col">
           <div className="scroll-thin grid gap-4 overflow-y-auto px-5 py-5 sm:grid-cols-2">
             {error && (
               <div
@@ -132,6 +132,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
               <label className="label" htmlFor="rapido-nombre">Nombre *</label>
               <input
                 id="rapido-nombre"
+                maxLength={160}
                 className="input"
                 value={nombre}
                 onChange={(evento) => setNombre(evento.target.value)}
@@ -152,6 +153,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
               <label className="label" htmlFor="rapido-marca">Marca</label>
               <input
                 id="rapido-marca"
+                maxLength={80}
                 className="input"
                 value={marca}
                 onChange={(evento) => setMarca(evento.target.value)}
@@ -185,9 +187,11 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
               </select>
             </div>
             <div>
-              <label className="label" htmlFor="rapido-stock">Stock inicial</label>
+              <label className="label" htmlFor="rapido-stock">Stock inicial {unidad === 'granel' && '(gramos)'}</label>
               <input
                 id="rapido-stock"
+                required
+                max="2147483647"
                 type="number"
                 min="0"
                 step="1"
@@ -212,7 +216,7 @@ export function QuickProductDialog({ codigoBarras, onCerrar, onCreado }: QuickPr
               />
             </div>
             <div>
-              <label className="label" htmlFor="rapido-precio-compra">Precio de compra</label>
+              <label className="label" htmlFor="rapido-precio-compra">Precio de compra {unidad === 'granel' && '($/kg)'}</label>
               <input
                 id="rapido-precio-compra"
                 type="number"

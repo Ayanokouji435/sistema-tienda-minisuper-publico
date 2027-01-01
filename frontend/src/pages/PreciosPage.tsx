@@ -11,6 +11,7 @@ import { ErrorState, LoadingState } from '../components/ui/Status'
 const vistas = {
   historial: ['Historial de precios', 'Últimos 500 cambios de precio de venta o compra.'],
   proveedores: ['Comparar proveedores', 'Última compra de cada proveedor por producto y diferencia respecto al menor costo por pieza o kilogramo.'],
+  estancados: ['Inventario sin ventas', 'Desde la última venta o el alta si nunca se ha vendido. Granel en gramos.'],
   lentos: ['Baja rotación', 'Las ventas netas de los últimos 30 días no superan el 10 % del stock actual. Granel en gramos.'],
 }
 type Fila = Record<string, unknown>
@@ -26,6 +27,7 @@ export function PreciosPage() {
   const consulta = useApi<Datos>('/api/precios')
   const [producto, seleccionar] = useState(0)
   const tarifa = consulta.data?.tarifas.find(t => t.id_producto === producto)
+  const [dias, plazo] = useState(30)
   const [vista, elegir] = useState<keyof typeof vistas>('historial')
   const [previa, revisar] = useState<Propuesta | null>(null)
   const [confirmando, confirmar] = useState(false)
@@ -118,7 +120,12 @@ export function PreciosPage() {
       <select className="input" value={vista} aria-label="Análisis de precios" onChange={e => elegir(e.target.value as keyof typeof vistas)}>
         {Object.entries(vistas).map(([clave, [nombre]]) => <option key={clave} value={clave}>{nombre}</option>)}
       </select>}>
-      <TablaExportable key={vista} filas={consulta.data[vista]} nombre={vista} />
+      {vista === 'estancados' && <label className="flex items-center gap-2 p-3">Sin ventas durante
+        <select className="input max-w-48" value={dias} onChange={e => plazo(Number(e.target.value))}>
+          {[30, 60, 90].map(n => <option key={n} value={n}>{n} días o más</option>)}
+        </select></label>}
+      <TablaExportable key={vista + dias} filas={vista === 'estancados'
+        ? consulta.data.estancados.filter(f => Number(f.dias_sin_venta) >= dias) : consulta.data[vista]} nombre={vista} />
     </SectionCard>
     {confirmando && <ConfirmDialog abierto titulo="Actualizar lista de precios"
       mensaje={'Se modificarán ' + cantidad + ' precios de venta. Los cambios se registrarán a tu nombre.'}

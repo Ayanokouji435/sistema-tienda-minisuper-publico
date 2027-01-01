@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, HTTPException
 from pydantic import Field, SecretStr
 
-from .. import ajustes, db, pasarelas, sql_comun, turnos
+from .. import ajustes, db, pasarelas, servidor, sql_comun, turnos
 from ..auth import Administrador, Cajero
 from ..fechas import get_cdmx_now_naive
 from ..utils import json_safe
@@ -26,6 +26,9 @@ class Cuenta(Datos):
     usuario: str = Field(default="", max_length=100, pattern=r"^[^:\s]*$")
     secreto: SecretStr = Field(default=SecretStr(""), exclude=True)
     prefijo: str = Field(default="", pattern=r"^[A-Za-z0-9]{0,14}$")
+    comision: Dinero = Decimal(0)
+    celulares: str = Field(default="", max_length=1200, pattern=r"^[a-zA-Z0-9_., -]*$")
+    url: str = Field(default="", max_length=300)
     cp: str = Field(default="", pattern=r"^([0-9]{5})?$")
     serie: str = Field(default="", pattern=r"^[A-Z]{0,10}$")
 
@@ -47,9 +50,15 @@ def configurar(datos: Cuenta, user: Administrador):
                        "SELECT 1 FROM dbo.timbrado WHERE ambiente='PRODUCCION' AND comprobante IS NULL").fetchval():
             raise HTTPException(409, "Resuelve las operaciones pendientes del proveedor antes de cambiar la cuenta.")
         if datos.modo != "APAGADO":
-            if not datos.usuario or not secreto or len(secreto.encode()) > 400:
+            if (not datos.usuario and not (alistae and datos.url)) or not secreto or len(secreto.encode()) > 400:
                 raise HTTPException(422, "Completa el usuario y la clave del proveedor.")
-            if alistae:
+            if alistae and datos.url:
+                servidor.validar(datos.url, secreto)
+                if datos.modo != "PRODUCCION":
+                    raise HTTPException(422, "Usa producción con el servidor de recargas.")
+                publicar.update(url=datos.url)
+                acceso = json.dumps(dict(url=datos.url, token=secreto, prefijo=datos.prefijo))
+            elif alistae:
                 if (datos.modo != "PRODUCCION" or not datos.prefijo or len(datos.usuario) > 20
                         or not re.fullmatch("[0-9a-fA-F]{32}", secreto)):
                     raise HTTPException(422, "Verifica el usuario, SharedKey y clave MD5 de Alistae.")
@@ -65,6 +74,17 @@ def configurar(datos: Cuenta, user: Administrador):
         else:
             for clave in (["ALISTAE"] if alistae else ["PRODUCCION", "PRUEBAS"]):
                 cur.execute("DELETE dbo.app_config WHERE clave=?", "cobros.acceso." + clave)
+        if alistae:
+            if datos.modo != "APAGADO":
+                if datos.comision > 9999:
+                    raise HTTPException(422, "Revisa la comisión por recarga.")
+                codigos = [c.strip() for c in datos.celulares.split(",") if c.strip()]
+                if any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,20}", c) for c in codigos):
+                    raise HTTPException(422, "Usa códigos de producto separados por coma.")
+                if not datos.url and datos.comision and not codigos:
+                    raise HTTPException(422, "Indica los códigos de tiempo aire a los que se aplica la comisión.")
+                publicar.update(comision=str(datos.comision), celulares=",".join(codigos))
+            publicar["revision"] = uuid4().hex
         ajustes.guardar_ajuste(cur, "servicios." + datos.canal, json.dumps(publicar))
     return publicar
 
@@ -73,20 +93,27 @@ def configurar(datos: Cuenta, user: Administrador):
 def historial(user: Cajero):
     with db.sql_cursor() as cur:
         filas = db.registros(cur, """
-            SELECT TOP 100 s.operacion,s.fecha,s.folio,s.concepto,s.referencia,s.importe,s.estado,s.autorizacion
+            SELECT TOP 100 s.operacion,s.fecha,s.folio,s.concepto,s.referencia,s.importe,s.celular,s.comision,s.estado,s.autorizacion
             FROM dbo.servicio_caja s JOIN dbo.turno_caja t ON s.id_turno=t.id_turno
             WHERE ?=1 OR t.id_empleado=?
             ORDER BY CASE WHEN s.estado='PENDIENTE' THEN 0 ELSE 1 END,s.fecha DESC
         """, int(user["rol"] == "DUENO"), user["id_empleado"])
         for fila in filas:
             fila["operacion"] = str(fila["operacion"])
-        return dict(filas=json_safe(filas), servicios=config(cur, "ALISTAE")["modo"],
+        recargas = config(cur, "ALISTAE")
+        return dict(filas=json_safe(filas), servicios=recargas["modo"],
+                    comision=float(recargas.get("comision", 0)), celulares=recargas.get("celulares", ""),
+                    revision=recargas.get("revision", ""), personalizado=bool(recargas.get("url")),
+                    url=recargas.get("url", "") if user["rol"] == "DUENO" else "",
                     facturas=config(cur, "FACTURAMA"))
 
 
-def _cuenta(cur):
-    if config(cur, "ALISTAE", bloquear=True)["modo"] != "PRODUCCION":
-        raise HTTPException(409, "El dueño debe activar Alistae en Servicios.")
+def _cuenta(cur, revision=None):
+    actual = config(cur, "ALISTAE", bloquear=True)
+    if revision is not None and actual.get("revision", "") != revision:
+        raise HTTPException(409, "Cambió el proveedor. Actualiza el historial y carga el catálogo.")
+    if actual["modo"] != "PRODUCCION":
+        raise HTTPException(409, "El dueño debe activar las recargas en Servicios.")
     return json.loads(pasarelas.acceso(cur, "ALISTAE"))
 
 
@@ -100,16 +127,21 @@ def _decimal(valor):
     return None
 
 
-def _productos():
-    productos = pasarelas._api("ALISTAE", "", RUTA + "getProducts")
+def _productos(cuenta):
+    productos = (servidor.solicitar(cuenta, "/getProducts") if "url" in cuenta else
+                 pasarelas._api("ALISTAE", "", RUTA + "getProducts"))
     if not isinstance(productos, list):
-        raise HTTPException(502, "No se pudo leer el catálogo de Alistae.")
+        raise HTTPException(502, "No se pudo leer el catálogo del proveedor.")
+    vistos = set()
     for p in productos:
         if not isinstance(p, dict):
             continue
         importe = _decimal(p.get("amount"))
         sku = str(p.get("sku", ""))
         if importe is not None and re.fullmatch(r"[A-Za-z0-9_.-]{1,20}", sku):
+            if sku in vistos:
+                raise HTTPException(502, "El proveedor devolvió códigos duplicados. Revisa el catálogo.")
+            vistos.add(sku)
             nombre = f"{p.get('branch', '')} · {p.get('description', '')}"
             yield dict(sku=sku, nombre=nombre[:160], importe=importe)
 
@@ -117,15 +149,17 @@ def _productos():
 @router.get("/catalogo")
 def catalogo(user: Cajero):
     with db.sql_cursor() as cur:
-        _cuenta(cur)
-    return json_safe(list(_productos()))
+        cuenta = _cuenta(cur)
+    return json_safe(list(_productos(cuenta)))
 
 
 class Servicio(Datos):
     operacion: UUID
+    revision: str | None = Field(default=None, max_length=32)
     sku: str = Field(min_length=1, max_length=20)
     referencia: str = Field(pattern=r"^[A-Za-z0-9-]{1,20}$")
     importe: Dinero = Field(gt=0, lt=10**8)
+    comision: Dinero = Decimal(0)
 
 
 def _resolver(operacion, user, respuesta, manual=None):
@@ -158,7 +192,8 @@ def _resolver(operacion, user, respuesta, manual=None):
             if not empleado:
                 raise HTTPException(409, "Revisa el turno original con el dueño.")
             cur.execute(sql_comun.INSERTAR_MOVIMIENTO_CAJA, fila.id_turno, get_cdmx_now_naive(), empleado,
-                        "ENTRADA", fila.importe, "Servicio Alistae " + fila.folio, str(operacion))
+                        "ENTRADA", fila.importe + fila.comision,
+                        ("Recarga celular " if fila.celular else "Servicio ") + fila.folio, str(operacion))
         cur.execute("UPDATE dbo.servicio_caja SET estado=?,autorizacion=?,resuelto_por=? WHERE operacion=?",
                     estado, autorizacion, user["id_empleado"] if manual else None, str(operacion))
         return {"estado": estado}
@@ -166,7 +201,8 @@ def _resolver(operacion, user, respuesta, manual=None):
 
 def _consultar(operacion, user, cuenta):
     try:
-        resultado = pasarelas._api("ALISTAE", "", RUTA + "query", cuenta)
+        resultado = (servidor.solicitar(cuenta, "/query", {"id": cuenta["id"]}) if "url" in cuenta else
+                     pasarelas._api("ALISTAE", "", RUTA + "query", cuenta))
     except HTTPException:
         resultado = None
     return _resolver(operacion, user, resultado)
@@ -175,12 +211,23 @@ def _consultar(operacion, user, cuenta):
 @router.post("")
 def enviar(datos: Servicio, user: Cajero):
     with db.sql_cursor() as cur:
-        _cuenta(cur)
-    producto = next((p for p in _productos() if p["sku"] == datos.sku), None)
+        inicial = _cuenta(cur, datos.revision)
+        if "url" in inicial and not datos.revision:
+            raise HTTPException(409, "Vuelve a cargar el catálogo del servidor.")
+    producto = {p["sku"]: p for p in _productos(inicial)}.get(datos.sku)
     if not producto or producto["importe"] not in (0, datos.importe):
         raise HTTPException(409, "Actualiza el catálogo y revisa el importe.")
     with db.sql_cursor(commit=True) as cur:
-        cuenta = _cuenta(cur)
+        cuenta = _cuenta(cur, datos.revision)
+        if cuenta != inicial:
+            raise HTTPException(409, "El proveedor cambió durante el cobro.")
+        opciones = config(cur, "ALISTAE")
+        celular = "url" in cuenta or datos.sku in opciones.get("celulares", "").split(",")
+        comision = Decimal(opciones.get("comision", 0)) if celular else Decimal(0)
+        if celular and not re.fullmatch("[0-9]{10}", datos.referencia):
+            raise HTTPException(422, "El número de celular debe tener diez dígitos.")
+        if datos.comision != comision or (celular and not datos.revision):
+            raise HTTPException(409, "Actualiza el catálogo y confirma de nuevo la comisión.")
         turno = turnos.turno_venta(cur, user["id_empleado"])
         if not turno:
             raise HTTPException(409, "Abre tu turno antes de cobrar servicios.")
@@ -192,15 +239,18 @@ def enviar(datos: Servicio, user: Cajero):
             raise HTTPException(409, "Revisa la operación reciente en el historial. No se volvió a enviar.")
         cuenta["id"] = cuenta.pop("prefijo") + uuid4().hex[:16].upper()
         cur.execute(
-            "INSERT dbo.servicio_caja(operacion,folio,id_turno,fecha,sku,concepto,referencia,importe) "
-            "VALUES (?,?,?,?,?,?,?,?)", str(datos.operacion), cuenta["id"], turno, get_cdmx_now_naive(),
-            datos.sku, producto["nombre"], datos.referencia, datos.importe,
+            "INSERT dbo.servicio_caja(operacion,folio,id_turno,fecha,sku,concepto,referencia,importe,celular,comision) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)", str(datos.operacion), cuenta["id"], turno, get_cdmx_now_naive(),
+            datos.sku, producto["nombre"], datos.referencia, datos.importe, celular, comision,
         )
     try:
-        resultado = pasarelas._api("ALISTAE", "", RUTA + "doTransaction", {
-            **cuenta, "sku": datos.sku, "reference": datos.referencia,
-            "amount": "0.0" if producto["importe"] else str(datos.importe),
-        })
+        solicitud = dict(id=cuenta["id"], sku=datos.sku, reference=datos.referencia)
+        if "url" in cuenta:
+            solicitud["amount"] = format(datos.importe, ".2f")
+            resultado = servidor.solicitar(cuenta, "/doTransaction", solicitud, clave=cuenta["id"])
+        else:
+            solicitud["amount"] = "0.0" if producto["importe"] else str(datos.importe)
+            resultado = pasarelas._api("ALISTAE", "", RUTA + "doTransaction", {**cuenta, **solicitud})
     except HTTPException:
         return _consultar(datos.operacion, user, cuenta)
     return _resolver(datos.operacion, user, resultado)

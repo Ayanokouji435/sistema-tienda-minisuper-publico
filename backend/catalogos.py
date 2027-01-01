@@ -63,7 +63,7 @@ CATALOGOS = {
         """
         SELECT TOP 500 ROW_NUMBER() OVER (ORDER BY p.nombre) AS folio,
                p.id_promocion AS id, p.id_promocion AS _id_promocion_real,
-               p.nombre, p.tipo, p.valor, p.fecha_inicio, p.fecha_fin, p.activa,
+               p.nombre, p.tipo, p.valor, p.fecha_inicio, p.fecha_fin, p.hora_inicio, p.hora_fin, p.activa,
                p.creado_en, p.actualizado_en,
                CASE WHEN COUNT(pd.id_producto) > 1 THEN 1 ELSE 0 END AS aplica_todos,
                MIN(pd.id_producto) AS id_producto,
@@ -72,7 +72,7 @@ CATALOGOS = {
         LEFT JOIN dbo.promocion_detalle pd ON pd.id_promocion = p.id_promocion
         WHERE {estado}
         GROUP BY p.id_promocion, p.nombre, p.tipo, p.valor,
-                 p.fecha_inicio, p.fecha_fin, p.activa,
+                 p.fecha_inicio, p.fecha_fin, p.hora_inicio, p.hora_fin, p.activa,
                  p.creado_en, p.actualizado_en
         ORDER BY p.nombre;
         """,

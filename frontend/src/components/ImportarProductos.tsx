@@ -31,6 +31,7 @@ export function ImportarProductos({ actualizar }: { actualizar: () => void }) {
   const { ocupado, error, mensaje, avisar, ejecutar } = useAccion()
   const [busqueda, buscar] = useState('')
   const [seleccion, seleccionar] = useState<number[]>([])
+  const [formato, cambiarFormato] = useState('normal')
   const [copias, cantidad] = useState('1')
   const productos = useApi<TableData>('/api/ventas/productos-para-carrito')
   const opciones = productosDesdeTabla(productos.data).filter(p => p.codigoBarras)
@@ -63,7 +64,7 @@ export function ImportarProductos({ actualizar }: { actualizar: () => void }) {
 
   function descargar() {
     void ejecutar(async () => {
-      const { data } = await client.post('/api/abasto/etiquetas', { productos: seleccion, copias: Number(copias) }, { responseType: 'blob' })
+      const { data } = await client.post('/api/abasto/etiquetas', { productos: seleccion, formato, copias: Number(copias) }, { responseType: 'blob' })
       descargarBlob(data, 'Etiquetas-MiniSuper.pdf')
     })
   }
@@ -113,6 +114,11 @@ export function ImportarProductos({ actualizar }: { actualizar: () => void }) {
           {!visibles.length && !productos.loading && <p>Sin productos con código para mostrar.</p>}
         </div>
         <div className="flex flex-wrap items-end gap-3">
+          <label><span className="label">Etiqueta de anaquel</span>
+            <select className="input" value={formato} onChange={e => cambiarFormato(e.target.value)}>
+              <option value="normal">98 × 36 mm · 14 por hoja</option>
+              <option value="grande">98 × 51 mm · 10 por hoja</option>
+            </select></label>
           <label><span className="label">Copias por producto</span>
             <input className="input" value={copias} type="number" min={1} max={30} onChange={e => cantidad(e.target.value)} /></label>
           <button className="btn btn-primary" onClick={descargar}

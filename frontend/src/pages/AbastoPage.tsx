@@ -18,6 +18,7 @@ interface Lote {
   id_lote: number
   lote: string
   caducidad: string
+  descuento_sugerido?: number
   dias: number
   unidad_medida: string
   cantidad: number
@@ -33,6 +34,7 @@ interface Inventario {
 export function AbastoPage() {
   const { user, bdConectada } = useAuth()
   const editar = tienePermiso(user, 'puede_editar_inventario') || tienePermiso(user, 'puede_ajustar_inventario')
+  const [todos, ampliar] = useState(false)
   const [dias, plazo] = useState(7)
   const [filtro, filtrar] = useState('')
   const [producto, elegir] = useState('')
@@ -41,7 +43,7 @@ export function AbastoPage() {
   const [aviso, avisar] = useState('')
   const [ocupado, guardar] = useState(false)
   const lotes = useApi<Inventario>('/api/abasto/lotes')
-  const pedidos = useApi<TableData>('/api/abasto/reposicion?dias=' + dias)
+  const pedidos = useApi<TableData>('/api/abasto/reposicion?dias=' + dias + '&todos=' + todos)
   const perdidas = useApi<{ tabla: TableData; total?: number }>('/api/abasto/perdidas')
   const datos = lotes.data
   const fila = datos?.sin_lote.find(f => f[0] === Number(producto))
@@ -133,6 +135,7 @@ export function AbastoPage() {
               <td>{l.producto}</td><td>{l.lote}</td><td>{l.caducidad}</td>
               <td className={l.dias < 0 ? 'font-semibold text-rose-700' : ''}>
                 {l.dias < 0 ? 'Caducado' : l.dias === 0 ? 'Vence hoy' : 'Vence en ' + l.dias + ' días'}
+                {l.descuento_sugerido && <p className="text-xs">Sugerencia de liquidación · {l.descuento_sugerido} % de descuento</p>}
               </td>
               <td>{l.cantidad} {unidad(l.unidad_medida)}</td>
               {editar && <td><button className="btn btn-ghost" disabled={bloqueado} onClick={() => retirar(l)}>Merma</button></td>}
@@ -141,8 +144,9 @@ export function AbastoPage() {
       </div>
     </SectionCard>
     <SectionCard titulo="Sugerencias de compra"
-      subtitulo="Proyección según las ventas netas de los últimos 30 días. Respeta mínimos y máximos configurados y descuenta el stock disponible. Granel en gramos."
+      subtitulo="Demanda por día de semana de las últimas cuatro semanas. Si hubo ventas netas positivas hace 52 semanas, la temporada aporta un 20 %. Días restantes según ventas de 30 días. Se descuentan existencias y pedidos abiertos. Granel en gramos."
       acciones={<div className="flex gap-2">
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={todos} onChange={e => ampliar(e.target.checked)} />Todo el catálogo</label>
         <select aria-label="Días de cobertura" value={dias} className="input" onChange={e => plazo(Number(e.target.value))}>
           {[7, 14, 30, 60, 90].map(n => <option key={n} value={n}>Cubrir {n} días</option>)}
         </select>

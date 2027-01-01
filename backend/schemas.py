@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+# Límites de las columnas de SQL Server compartidas por catálogo, escáner e importación.
+IdSQL = Annotated[int, Field(gt=0, le=2147483647, strict=True)]
+StockInicial = Annotated[int, Field(ge=0, le=2147483647, strict=True)]
+NombreProducto = Annotated[str, Field(max_length=160)]
+CodigoBarras = Annotated[str, Field(max_length=40)]
+MarcaProducto = Annotated[str, Field(max_length=80)]
 
 
 class LoginRequest(BaseModel):

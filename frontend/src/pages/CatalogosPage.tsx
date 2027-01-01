@@ -202,12 +202,15 @@ function camposParaEntidad(
             { valor: 'PORCENTAJE', texto: 'Porcentaje' },
             { valor: 'FIJO', texto: 'Monto fijo' },
             { valor: '2X1', texto: '2x1 · por cada dos piezas' },
+            { valor: 'PAQUETE', texto: 'Paquete de piezas del mismo producto' },
             { valor: '3X2', texto: '3x2 · por cada tres piezas' },
           ],
         },
-        { nombre: 'valor', etiqueta: 'Valor (automático en 2x1 y 3x2)', tipo: 'numero', requerido: true, paso: '0.01', placeholder: '0.00' },
+        { nombre: 'valor', etiqueta: 'Valor o precio del paquete (automático en 2x1 y 3x2)', tipo: 'numero', requerido: true, paso: '0.01', placeholder: '0.00' },
         { nombre: 'fecha_inicio', etiqueta: 'Fecha de inicio', tipo: 'fecha' },
         { nombre: 'fecha_fin', etiqueta: 'Fecha de fin', tipo: 'fecha' },
+        { nombre: 'hora_inicio', etiqueta: 'Hora inicial · CDMX', tipo: 'hora', requerido: true },
+        { nombre: 'hora_fin', etiqueta: 'Hora final inclusiva · CDMX', tipo: 'hora', requerido: true },
         { nombre: 'activa', etiqueta: 'Promoción activa', tipo: 'checkbox', anchoCompleto: true },
         {
           nombre: 'aplica_todos',
@@ -223,7 +226,7 @@ function camposParaEntidad(
         },
         {
           nombre: 'cantidad_min',
-          etiqueta: 'Cantidad mínima',
+          etiqueta: 'Cantidad mínima o piezas por paquete (mínimo 2)',
           tipo: 'numero',
           requerido: true,
           paso: '1',
@@ -467,6 +470,7 @@ export function CatalogosPage() {
         Object.assign(base, {
           tipo: 'PORCENTAJE',
           valor: 1,
+          hora_inicio: '00:00', hora_fin: '23:59',
           fecha_inicio: formatFechaMX(hoy()),
           fecha_fin: formatFechaMX(haceDias(-7)),
           activa: false,

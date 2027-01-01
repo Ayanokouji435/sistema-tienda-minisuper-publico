@@ -90,6 +90,20 @@ def consultar(user: Administrador):
             ORDER BY p.nombre,p.id_producto,c.costo,pr.nombre
         """)
         hoy = get_cdmx_now_naive().date()
+        estancados = db.registros(cur, """
+            DECLARE @hoy date=?;
+            WITH ultimas AS (
+                SELECT id_producto,MAX(fecha) ultima FROM dbo.v_partidas_netas
+                WHERE cantidad>0 GROUP BY id_producto
+            )
+            SELECT p.nombre producto,p.marca,p.stock,p.unidad_medida,CAST(u.ultima AS date) ultima_venta,
+                   d.dias dias_sin_venta, ROUND(p.stock*k.costo/k.divisor,2) valor_inventario
+            FROM dbo.producto p JOIN dbo.v_costo_producto k ON k.id_producto=p.id_producto
+            LEFT JOIN ultimas u ON p.id_producto=u.id_producto
+            CROSS APPLY (SELECT DATEDIFF(day,COALESCE(u.ultima,p.creado_en),@hoy) dias) d
+            WHERE p.activo=1 AND p.id_estatus=1 AND p.eliminado=0 AND p.stock>0 AND d.dias>=30
+            ORDER BY d.dias DESC,valor_inventario DESC,p.id_producto
+        """, hoy)
         lentos = db.registros(cur, """
             WITH consumo AS (
                 SELECT id_producto,SUM(CAST(cantidad AS BIGINT)) unidades
@@ -103,7 +117,7 @@ def consultar(user: Administrador):
               AND ISNULL(c.unidades,0)*10<=p.stock ORDER BY valor_inventario DESC,p.nombre
         """, hoy - timedelta(days=29), hoy + timedelta(days=1))
     return json_safe(dict(tarifas=tarifas, categorias=categorias, marcas=marcas, historial=historial,
-                          proveedores=proveedores, lentos=lentos))
+                          proveedores=proveedores, lentos=lentos, estancados=estancados))
 
 
 @router.post("/lote")

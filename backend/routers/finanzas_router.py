@@ -212,6 +212,9 @@ def consultar(user: Administrador, desde: date, hasta: date):
             SELECT
               (SELECT ISNULL(SUM(total),0) FROM dbo.v_ventas_netas WHERE fecha>=@inicio AND fecha<@fin) ventas,
               costos.costo, costos.estimadas,
+              (SELECT ISNULL(SUM(s.comision),0) FROM dbo.servicio_caja s
+               JOIN dbo.movimiento_caja m ON m.operacion=s.operacion
+               WHERE s.estado='APROBADO' AND m.fecha>=@inicio AND m.fecha<@fin) comisiones_recargas,
               (SELECT ISNULL(SUM(costo_perdida),0) FROM dbo.inventario_ajuste WHERE fecha>=@inicio AND fecha<@fin) mermas,
               (SELECT ISNULL(SUM(comision),0) FROM dbo.conciliacion WHERE fecha>=@inicio AND fecha<@fin) comisiones,
               (SELECT ISNULL(SUM(total),0) FROM dbo.v_caja_neta WHERE fecha>=@inicio AND fecha<@fin) cobrado,
@@ -225,8 +228,8 @@ def consultar(user: Administrador, desde: date, hasta: date):
     for tipo, campo in (("GASTO", "gastos"), ("ABONO", "abonos"), ("PROVEEDOR", "pagos_proveedor")):
         resumen[campo] = sum(m["importe"] for m in movimientos if m["tipo"] == tipo)
     r = resumen
-    r["utilidad"] = r["ventas"] - r["costo"] - r["gastos"] - r["mermas"] - r["comisiones"]
-    r["flujo"] = r["cobrado"] + r["abonos"] - r["compras_contado"] - r["pagos_proveedor"] - r["gastos"] - r["comisiones"]
+    r["utilidad"] = r["ventas"] - r["costo"] - r["gastos"] - r["mermas"] - r["comisiones"] + r["comisiones_recargas"]
+    r["flujo"] = r["cobrado"] + r["abonos"] - r["compras_contado"] - r["pagos_proveedor"] - r["gastos"] - r["comisiones"] + r["comisiones_recargas"]
     return json_safe(dict(clientes=clientes, cuentas=cuentas, cobros=cobros, movimientos=movimientos, puntos=puntos, resumen=r))
 
 
@@ -251,6 +254,8 @@ def descargar(user: Administrador, desde: date, hasta: date):
     ]
     excel.escribir_detalle(ws, 0, ["concepto", "importe"], filas, False)
     ws.column_dimensions["A"].width = 48
+    ws["A14"] = "Comisiones de recargas incluidas en utilidad y flujo"
+    ws["B14"] = r["comisiones_recargas"]
     ws["A15"] = periodo
     ws["A16"] = "Partidas con costo estimado o sin costo"
     ws["B16"] = r["estimadas"]

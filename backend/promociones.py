@@ -12,7 +12,10 @@ PROMOS_ACTIVAS_SQL = """
     SELECT p.id_promocion, p.nombre AS promo_nombre, p.tipo, p.valor, pd.cantidad_min
     FROM dbo.promocion p
     INNER JOIN dbo.promocion_detalle pd ON pd.id_promocion = p.id_promocion
+    CROSS JOIN (SELECT CAST(? AS CHAR(5)) hora) reloj
     WHERE pd.id_producto=?
+      AND (reloj.hora BETWEEN p.hora_inicio AND p.hora_fin OR
+           (p.hora_inicio>p.hora_fin AND (reloj.hora>=p.hora_inicio OR reloj.hora<=p.hora_fin)))
       AND p.activa=1
       AND ISNULL(p.id_estatus,1)=1
       AND ISNULL(p.eliminado,0)=0
@@ -34,7 +37,8 @@ def mejor_promocion(
     """Devuelve la promoción activa con mayor descuento, usando la conexión de la operación."""
     if id_producto <= 0 or cantidad <= 0:
         return None
-    cur.execute(PROMOS_ACTIVAS_SQL, (id_producto, fechas.get_cdmx_now_naive().date(), cantidad,
+    ahora = fechas.get_cdmx_now_naive()
+    cur.execute(PROMOS_ACTIVAS_SQL, (ahora.strftime("%H:%M"), id_producto, ahora.date(), cantidad,
                                    id_producto, cantidad, int(formatos.is_granel_unit(unidad_medida))))
     rows = db.registros(cur)
 
@@ -57,6 +61,11 @@ def mejor_promocion(
             )
         elif tipo == "MAYOREO":
             descuento = max(Decimal(0), subtotal - cantidad * valor)
+        elif tipo == "PAQUETE" and not formatos.is_granel_unit(unidad_medida):
+            piezas = formatos.safe_int(rec.get("cantidad_min"), 1)
+            if piezas < 2:
+                continue
+            descuento = centavos((cantidad // piezas) * max(Decimal(0), precio_ui * piezas - valor))
         elif tipo == "FIJO":
             descuento = centavos(min(valor, subtotal))
         elif tipo in ("2X1", "3X2") and not formatos.is_granel_unit(unidad_medida):

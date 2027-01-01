@@ -19,12 +19,13 @@ type Datos = {
   pares: Fila[]
   periodos: Fila[]
   proyeccion: Fila[]
+  proyeccion_30: Fila[]
 }
 const vistas = {
   productos: 'Utilidad bruta por producto', categorias: 'Utilidad por categoría',
   proveedores: 'Utilidad por proveedor principal', horas: 'Días y horas de mayor actividad',
   pares: 'Productos comprados juntos', meses: 'Comparativo mensual', anios: 'Comparativo anual',
-  proyeccion: 'Pronóstico de siete días',
+  proyeccion: 'Pronóstico de siete días', proyeccion_30: 'Pronóstico de 30 días',
 }
 
 export function Analisis({ desde, hasta }: { desde: string; hasta: string }) {
@@ -36,14 +37,14 @@ export function Analisis({ desde, hasta }: { desde: string; hasta: string }) {
   const filas = vista === 'anios' || vista === 'meses' ?
     data.periodos.filter(f => (vista === 'anios') === (f.mes === null))
       .map(f => ({ periodo: f.mes ? f.anio + '-' + String(f.mes).padStart(2, '0') : f.anio, ventas: f.ventas, tickets: f.tickets })) :
-    vista === 'horas' || vista === 'pares' || vista === 'proyeccion' ? data[vista] :
+    vista === 'horas' || vista === 'pares' || vista === 'proyeccion' || vista === 'proyeccion_30' ? data[vista] :
       data.margenes.filter(f => f.grupo === vista).map(({ grupo, ...resto }) => resto)
   const porcentaje = data.meta ? Math.round(data.vendido * 1000 / data.meta) / 10 : 0
-  const ayuda = vista === 'proyeccion' ? 'Desde hoy. Promedio de los cuatro días equivalentes anteriores. Los días sin ventas cuentan como cero.' :
+  const ayuda = vista === 'proyeccion' || vista === 'proyeccion_30' ? 'Desde hoy. Promedio por día de la semana en las cuatro semanas completas previas. Los días sin ventas cuentan como cero.' :
     vista === 'horas' ? 'Ordenado por número de tickets. Las devoluciones reducen las ventas netas en la hora en que se registran.' :
     vista === 'pares' ? 'Hasta 100 combinaciones por número de tickets. Se excluyen las partidas devueltas en su totalidad.' :
     vista === 'anios' || vista === 'meses' ? 'Solo se incluyen días del periodo seleccionado con movimientos. Amplía las fechas para comparar varios años.' :
-    'Ventas netas menos el costo registrado al vender. Las devoluciones recuperan el costo solo si se repone el producto. Categorías y proveedores actuales.'
+    'La utilidad bruta descuenta el costo de venta. La última columna resta también las mermas del periodo. Las devoluciones recuperan el costo solo si se repone el producto. Categorías y proveedores actuales.'
   function guardar(ruta: string, datos: object) {
     void accion.ejecutar(async () => {
       try {

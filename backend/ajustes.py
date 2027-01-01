@@ -42,7 +42,9 @@ def schema_seems_ready() -> bool:
                 OBJECT_ID('dbo.cfdi_venta','U') IS NOT NULL AND
                 OBJECT_ID('dbo.factura_compra','U') IS NOT NULL AND
                 OBJECT_ID('dbo.pedido_compra','U') IS NOT NULL AND
-                OBJECT_ID('dbo.servicio_caja','U') IS NOT NULL AND
+                OBJECT_ID('dbo.red_sucursales','U') IS NOT NULL AND
+                COL_LENGTH('dbo.promocion','hora_inicio') IS NOT NULL AND
+                COL_LENGTH('dbo.servicio_caja','comision') IS NOT NULL AND
                 OBJECT_ID('dbo.timbrado','U') IS NOT NULL AND
                 OBJECT_ID('dbo.tienda_local','U') IS NOT NULL AND
                 OBJECT_ID('dbo.apartado','U') IS NOT NULL AND

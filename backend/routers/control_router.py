@@ -99,6 +99,11 @@ def avisos(user: Administrador):
             WHERE v.fecha>=@desde AND v.fecha<@hasta AND a.catalogo>0 AND a.aplicado<=0.8*a.catalogo
             GROUP BY e.id_empleado,e.nombre
             UNION ALL
+            SELECT e.nombre, 'Devoluciones frecuentes', COUNT(DISTINCT d.id_venta)
+            FROM dbo.devolucion d JOIN dbo.empleado e ON e.id_empleado=d.id_empleado
+            WHERE d.tipo<>'CANCELACION' AND d.fecha>=@desde AND d.fecha<@hasta
+            GROUP BY e.id_empleado,e.nombre HAVING COUNT(DISTINCT d.id_venta)>=3
+            UNION ALL
             SELECT e.nombre, 'Diferencia de caja', COUNT(*)
             FROM dbo.turno_caja t JOIN dbo.empleado e ON e.id_empleado=t.id_empleado
             WHERE t.cierre>=@desde AND t.cierre<@hasta AND t.esperado<>t.contado

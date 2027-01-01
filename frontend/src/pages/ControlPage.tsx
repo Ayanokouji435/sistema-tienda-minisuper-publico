@@ -42,7 +42,7 @@ function Supervision() {
         </div>}
     </SectionCard>
     {avisos.data && <SectionCard titulo="Operaciones para revisar · últimos 7 días"
-      subtitulo="Por empleado, desde tres cancelaciones, descuentos autorizados del 20 % o más y cierres con diferencias.">
+      subtitulo="Por empleado, desde tres cancelaciones o devoluciones de tres ventas distintas, descuentos autorizados del 20 % o más y cierres con diferencias.">
       <TablaExportable filas={avisos.data.alertas} nombre="alertas" />
     </SectionCard>}
     <SectionCard titulo="Bitácora de accesos y operaciones" subtitulo="Hasta 200 eventos por consulta · hora de Ciudad de México"
