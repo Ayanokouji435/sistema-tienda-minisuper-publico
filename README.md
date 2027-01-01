@@ -8,6 +8,22 @@ Punto de venta para Windows con inventario, compras, caja y reportes. La aplicac
 
 Las siguientes imágenes muestran una tienda de demostración. Pulsa una captura para ampliarla.
 
+### Novedades de la versión 1.0.6
+
+En la recarga de ejemplo, el cliente recibe $50 de tiempo aire y paga $53.50 en efectivo. La pantalla separa los $3.50 de comisión antes de confirmar el cobro. El proveedor y la operación son simulados.
+
+| Recargas con comisión | Ticket digital con código QR |
+| --- | --- |
+| [![Catálogo del servidor elegido por el dueño y desglose del cobro](manual/capturas/recargas.png)](manual/capturas/recargas.png) | [![Código QR y opciones para compartir el ticket](manual/capturas/ticket-qr.png)](manual/capturas/ticket-qr.png) |
+| **Favoritos del cajero** | **Recepción de compras con lector** |
+| [![Accesos a productos favoritos en una venta](manual/capturas/favoritos.png)](manual/capturas/favoritos.png) | [![Unidades recibidas y pendientes de una orden](manual/capturas/recepcion.png)](manual/capturas/recepcion.png) |
+| **Caducidades y reposición** | **Conteo físico con apoyo del celular** |
+| [![Descuento sugerido para un lote próximo a vencer y existencias por producto](manual/capturas/abasto.png)](manual/capturas/abasto.png) | [![Importación del conteo del celular y revisión de diferencias](manual/capturas/conteo.png)](manual/capturas/conteo.png) |
+| **Asistente de la tienda** | **Pronóstico de ventas** |
+| [![Consulta de los productos más vendidos del mes](manual/capturas/asistente.png)](manual/capturas/asistente.png) | [![Ventas estimadas para los próximos 30 días](manual/capturas/pronostico.png)](manual/capturas/pronostico.png) |
+
+### Vista general
+
 [![Panel con ventas semanales, métodos de pago e indicadores de inventario](manual/capturas/panel.png)](manual/capturas/panel.png)
 
 | Punto de venta | Inventario |
